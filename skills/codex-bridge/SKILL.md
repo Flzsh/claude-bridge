@@ -30,6 +30,16 @@ It prints one status line and Codex's final answer, nothing else. The full log i
 
 Model: `CODEX_BRIDGE_MODEL` (default `gpt-6.2-sol`). Effort: the one the user picked on the card wins; else `CODEX_BRIDGE_EFFORT`; else `high`. To choose a model or effort for one job, check "Choosing a model and effort" below first, then set the variables on that one command (`CODEX_BRIDGE_MODEL=gpt-6.2-astra CODEX_BRIDGE_EFFORT=high bash .../pyr.sh ...`) and say in one line what you chose and why. A card pick still wins over your effort. If a job fails with a proxy hint, the user's `~/.codex/config.toml` routes Codex through a local proxy; tell them to set `CODEX_BRIDGE_BASE_URL` to `https://chatgpt.com/backend-api/codex` in the `env` block of `~/.claude/settings.json`, and don't retry on your own. If Codex rejects the model ("not supported"), tell the user and suggest a model their plan has (`codex` lists them), set via the `env` block of `~/.claude/settings.json`.
 
+### Which account
+
+The user may have more than one ChatGPT account or workspace for Codex, each signed in to its own folder. `bash "<this skill's base directory>/accounts.sh" list` shows the setting and what each account is for; run it before the first Codex job of a task.
+
+- `MODE=fixed` (`PICK=<name>`): every job runs on that account. Don't set `CODEX_BRIDGE_ACCOUNT`; the pick wins anyway.
+- `MODE=auto`: you choose per job. Read each account's line (`ACCOUNT=name | plan | what it is for`) and pick the one whose description fits this job. Set `CODEX_BRIDGE_ACCOUNT=<name>` on that one pyr.sh command and say in one line which account and why ("business-2: this is work for that workspace"). If none fits, leave it unset: the job runs on `FALLBACK`; say so. An account marked "(no description yet)" is never chosen: it is the user's to describe.
+- Choose by what the job is, and only that. Never pick, switch or spread jobs between accounts because one is running low, has hit a limit, or to get more usage overall. If a job fails because an account reached a limit, say so and stop: don't retry it on another account. If the user asks for usage to be spread or stretched across accounts, say no and why (OpenAI gives each seat to one person and forbids getting around usage limits), and offer to choose by the job instead.
+- Keep a conversation on its account: `CODEX_BRIDGE_RESUME` only works on the account it started on (pyr.sh starts a fresh one otherwise).
+- Saving what an account is for, when the user tells you ("business is for my own projects"): `accounts.sh describe <name> "<one line, in the user's words>"`. When they ask you to choose per job: `accounts.sh auto <fallback account>`. For one account always: `accounts.sh pick <name>`.
+
 ## Gemini (optional)
 
 If the user has Antigravity CLI (`agy`, signed in with their Google account), run a Gemini job the same way:

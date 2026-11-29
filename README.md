@@ -8,7 +8,7 @@
 A Claude Code plugin and a desktop app, on the subscriptions you already have.</p>
 
 <p align="center">
-  <img alt="Version 0.6.4" src="https://img.shields.io/badge/version-0.6.4-d97757?style=flat-square">
+  <img alt="Version 0.6.5" src="https://img.shields.io/badge/version-0.6.5-d97757?style=flat-square">
   <img alt="A Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-151413?style=flat-square">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-5f6f45?style=flat-square">
 </p>
@@ -35,6 +35,7 @@ The desktop app, also called **Bridge**, is the command center: every workflow, 
 <details>
 <summary><b>What's new</b></summary>
 
+- **0.6.5** With more than one Codex account, Claude can pick the account for each job by what the job is for.
 - **0.6.4** The pane has a tab for each workflow and follows the one your chat runs; Codex jobs can run on more than one ChatGPT account, picked in Bridge.
 - **0.6.3** Ask Codex from the pane opens Bridge on its Codex page; a companion switch you can see; the companion stays above other windows.
 - **0.6.2** Bridge in the Start menu; the companion always on; the pane on white; the drawn look's tabs fixed.
@@ -185,6 +186,8 @@ By default jobs run on `gpt-6.2-sol` at `high` reasoning effort, which suits a C
 ```powershell
 $env:CODEX_HOME = "$HOME\.codex-business"; codex.cmd login; Remove-Item Env:CODEX_HOME
 ```
+
+Pick **auto** there and Claude chooses the account for each job by what it is for (`accounts.sh describe <name> "…"`, or just tell Claude), says which and why, and uses the fallback account where none fits. It chooses by the job alone, never by how much an account has left, and a fixed pick always wins.
 
 Each job's line on the Codex card ends with the account it ran on. A conversation stays with the account it started on: after a switch, the next prompt starts a new one. Without Bridge, `CODEX_BRIDGE_ACCOUNT=<name>` picks it for one job.
 

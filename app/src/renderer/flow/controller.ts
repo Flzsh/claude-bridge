@@ -25,6 +25,8 @@ export type Settings = {
   /** The Codex sign-ins jobs can run on, and the one picked (its name; "main" is Codex's own). */
   codexAccounts: { name: string; plan: string }[]
   codexAccount: string
+  /** Where "auto" falls back. */
+  codexFallback: string
   models: string[]
   mode: 'read-only' | 'workspace-write'
   efforts: Record<Provider, string | null>
@@ -447,7 +449,8 @@ export function gateLeft(gate: Step, at: number): number | null {
 }
 
 /** A Codex account as the settings show it: its name and plan ("business · Business"). */
-export function accountWords(st: { codexAccounts: { name: string; plan: string }[]; codexAccount: string }, capital = false): string {
+export function accountWords(st: { codexAccounts: { name: string; plan: string }[]; codexAccount: string; codexFallback: string }, capital = false): string {
+  if (st.codexAccount === 'auto') return capital ? `Claude decides · else ${st.codexFallback}` : `claude decides · else ${st.codexFallback}`
   const plans: Record<string, string> = { plus: 'Plus', pro: 'Pro', team: 'Business', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', free: 'Free' }
   const one = st.codexAccounts.find(account => account.name === st.codexAccount)
   if (!one) return st.codexAccount === 'main' ? (capital ? 'Not signed in' : 'not signed in') : `${st.codexAccount} · ${capital ? 'Not signed in' : 'not signed in'}`

@@ -5,9 +5,10 @@
 # Model: CODEX_BRIDGE_MODEL (default gpt-6.2-sol). Effort: the one picked on the
 # card (codexEffort in <plugin>/settings.json), else CODEX_BRIDGE_EFFORT, else high.
 # CODEX_BIN picks the codex executable.
-# Account: the one picked in Bridge (<plugin>/status/codex-account), else CODEX_BRIDGE_ACCOUNT:
-# the <name> of a ~/.codex-<name> sign-in folder (made with CODEX_HOME=~/.codex-<name> codex login);
-# "main" or none is Codex's own sign-in (CODEX_HOME if set, else ~/.codex).
+# Account: the one picked in Bridge (<plugin>/status/codex-account), which wins; "auto" there lets
+# CODEX_BRIDGE_ACCOUNT choose for the job (Claude's pick), else its fallback. Without a pick,
+# CODEX_BRIDGE_ACCOUNT, else main. A name is the <name> of a ~/.codex-<name> sign-in folder (made
+# with CODEX_HOME=~/.codex-<name> codex login); "main" or none is Codex's own sign-in.
 # CODEX_BRIDGE_BASE_URL optionally overrides openai_base_url for this job.
 # CODEX_BRIDGE_RESUME=<session id> continues that Codex conversation instead of
 # starting a new one; the status line ends with session=<id> for the next turn.
@@ -26,8 +27,16 @@ EFFORT="${PICKED:-${CODEX_BRIDGE_EFFORT:-high}}"
 
 # Which Codex sign-in the job runs on. Names are lower-case letters, digits and dashes.
 ACCOUNT=""
-[ -f "$PLUGIN_ROOT/status/codex-account" ] && ACCOUNT="$(tr -cd 'a-z0-9-' < "$PLUGIN_ROOT/status/codex-account" | cut -c1-40)"
-[ -n "$ACCOUNT" ] || ACCOUNT="$(printf %s "${CODEX_BRIDGE_ACCOUNT:-}" | tr -cd 'a-z0-9-' | cut -c1-40)"
+PICK_MODE=""; PICK_FALLBACK=""
+if [ -f "$PLUGIN_ROOT/status/codex-account" ]; then
+  read -r PICK_MODE PICK_FALLBACK < <(tr -d '\r' < "$PLUGIN_ROOT/status/codex-account") || true
+fi
+asked="$(printf %s "${CODEX_BRIDGE_ACCOUNT:-}" | tr -cd 'a-z0-9-' | cut -c1-40)"
+case "$PICK_MODE" in
+  auto) ACCOUNT="$asked"; [ -n "$ACCOUNT" ] || ACCOUNT="$(printf %s "$PICK_FALLBACK" | tr -cd 'a-z0-9-' | cut -c1-40)" ;;
+  '') ACCOUNT="$asked" ;;
+  *) ACCOUNT="$(printf %s "$PICK_MODE" | tr -cd 'a-z0-9-' | cut -c1-40)" ;;
+esac
 if [ -n "$ACCOUNT" ] && [ "$ACCOUNT" != main ]; then
   ACCOUNT_HOME="$HOME/.codex-$ACCOUNT"
   [ -f "$ACCOUNT_HOME/auth.json" ] || {

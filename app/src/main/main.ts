@@ -216,6 +216,7 @@ async function snapshot() {
     codexModel: config.codexModel,
     codexAccounts: await readCodexAccounts(),
     codexAccount: await readCodexAccount(),
+    codexFallback: (await readCodexPick()).fallback,
     mode: config.mode,
     efforts,
     companion: config.companion,
@@ -977,16 +978,19 @@ function wireIpc() {
     saveConfig()
     send('state', await snapshot())
   })
-  // the Codex account jobs run on: round the signed-in ones
+  // the Codex account jobs run on: round the signed-in ones, then auto (Claude decides per job)
   handle('codexAccountNext', async () => {
     const accounts = await readCodexAccounts()
     if (!accounts.length) return
-    const current = await readCodexAccount()
-    const at = accounts.findIndex(one => one.name === current)
-    const next = accounts[(at + 1) % accounts.length]!
+    const names = [...accounts.map(one => one.name), ...(accounts.length > 1 ? ['auto'] : [])]
+    const pick = await readCodexPick()
+    const at = names.indexOf(pick.name)
+    const next = names[(at + 1) % names.length]!
+    // auto falls back on the account just left, else a Business one, else main
+    const fallback = accounts.some(one => one.name === pick.name) ? pick.name : (accounts.find(one => one.plan === 'team' || one.plan === 'business')?.name ?? 'main')
     await mkdir(join(PLUGIN_ROOT, 'status'), { recursive: true })
     const temp = `${CODEX_ACCOUNT_FILE}.tmp-${randomBytes(6).toString('hex')}`
-    await writeFile(temp, next.name + '\n', { encoding: 'utf8', flag: 'wx' })
+    await writeFile(temp, (next === 'auto' ? `auto ${fallback}` : next) + '\n', { encoding: 'utf8', flag: 'wx' })
     await rename(temp, CODEX_ACCOUNT_FILE)
     send('state', await snapshot())
   })
@@ -1270,13 +1274,19 @@ async function readCodexAccounts(): Promise<CodexAccount[]> {
   return accounts.sort((a, b) => (a.name === 'main' ? -1 : b.name === 'main' ? 1 : a.name.localeCompare(b.name)))
 }
 
-/** The picked account's name ("main" when none is picked). */
-async function readCodexAccount(): Promise<string> {
+/** What is picked: an account, or "auto" with the account used where none fits ("main" when none is picked). */
+async function readCodexPick(): Promise<{ name: string; fallback: string }> {
+  const clean = (text: string | undefined) => (text ?? '').replace(/[^a-z0-9-]/g, '').slice(0, 40)
   try {
-    return (await readFile(CODEX_ACCOUNT_FILE, 'utf8')).replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'main'
+    const [name, fallback] = (await readFile(CODEX_ACCOUNT_FILE, 'utf8')).trim().split(/\s+/)
+    return { name: clean(name) || 'main', fallback: clean(fallback) || 'main' }
   } catch {
-    return 'main'
+    return { name: 'main', fallback: 'main' }
   }
+}
+
+async function readCodexAccount(): Promise<string> {
+  return (await readCodexPick()).name
 }
 
 /** The window, brought up; made again where it was closed while the companion stayed. */
