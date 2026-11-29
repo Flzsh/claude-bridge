@@ -16,6 +16,7 @@ type Status = {
   origin?: string
   model?: string
   effort?: string
+  account?: string
   title?: string
   workdir?: string
   startedAt?: number
@@ -45,6 +46,7 @@ export function toJob(id: string, text: string, nowSeconds: number): Job | null 
     origin: status.origin === 'app' ? 'app' : 'claude',
     model: status.model ?? '?',
     effort: status.effort ?? '',
+    account: typeof status.account === 'string' ? status.account.replace(/[^a-z0-9-]/g, '').slice(0, 40) : '',
     title: status.title ?? '',
     workdir: status.workdir ?? '',
     state,
@@ -84,9 +86,9 @@ export function providerName(provider: Provider): string {
   return provider === 'gemini' ? 'Gemini' : 'Codex'
 }
 
-/** Left of a job's first row: "Sol 6.2 · high". */
+/** Left of a job's first row: "Sol 6.2 · high", and the Codex account it ran on ("· business"). */
 export function headline(job: Job): string {
-  return `${modelName(job.model)}${job.effort ? ` · ${job.effort}` : ''}`
+  return `${modelName(job.model)}${job.effort ? ` · ${job.effort}` : ''}${job.account ? ` · ${job.account}` : ''}`
 }
 
 /** Right of a job's first row: where it stands and for how long. */

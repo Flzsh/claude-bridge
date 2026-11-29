@@ -88,8 +88,9 @@ test('a review: the picture on surfaces that draw one, its words on the terminal
 test('a review that needs a real yes offers Yes and Not now, and no pause', async ($, on) => {
   on('state.get', stored({ ...base, gate: { id: 'g2', title: 'Push to GitHub', noAuto: true } }))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Button', key: 'gate-approve' }))?.props.label).toBe('Yes')
-  expect((await ui.find({ type: 'Button', key: 'gate-decline' }))?.props.label).toBe('Not now')
+  // the desktop draws a plain button as its label, so the label is the word itself
+  expect((await ui.find({ type: 'Button', key: 'gate-approve' }))?.props.label).toBe('✓ yes')
+  expect((await ui.find({ type: 'Button', key: 'gate-decline' }))?.props.label).toBe('✗ not now')
   expect(await ui.find({ type: 'Button', key: 'gate-pause' })).toBe(undefined)
   await ui.unmount()
 })
@@ -137,17 +138,37 @@ test('the terminal look on white, for Claude Code in its light theme; the drawn 
   await ui.unmount()
   // switched from the pane itself, in the terminal look
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Button', key: 'pane-white' }))?.props.label).toBe('Dark pane')
+  expect((await ui.find({ type: 'Button', key: 'pane-white' }))?.props.label).toBe('◑ dark')
   await ui.unmount()
   state = { ...state, white: false }
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect((await ui.find({ type: 'Button', key: 'pane-white' }))?.props.label).toBe('White pane')
+  expect((await ui.find({ type: 'Button', key: 'pane-white' }))?.props.label).toBe('◐ white')
   await ui.unmount()
   state = { ...state, look: 'drawn' }
   ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   card = await ui.find({ type: 'Box' })
   expect(card?.props.backgroundColor).toBe(PANE_THEME.drawn.ground)
   expect(await ui.find({ type: 'Button', key: 'pane-white' })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('tabs: one a workflow, the shown one marked, only when there is more than one', async ($, on) => {
+  const tabs = [
+    { flow: 'a', title: 'Firefox port', mark: 'working' as const, active: true },
+    { flow: 'b', title: 'a very long workflow title', mark: 'waiting' as const, active: false },
+  ]
+  let state: SidebarState = { ...base, tabs }
+  on('state.get', (_: unknown, e: { key: string }) => stored(state)(_, e))
+  for (const surface of ['desktop', 'terminal'] as const) {
+    const ui = await $.ui.mount({ ...PANE, surface })
+    const first = await ui.find({ type: 'Button', key: 'tab-a' })
+    expect(first?.props.label).toBe(surface === 'desktop' ? '▸ ✻ firefox port' : '▸ ✻ Firefox port')
+    expect((await ui.find({ type: 'Button', key: 'tab-b' }))?.props.label).toContain('◇ ')
+    await ui.unmount()
+  }
+  state = { ...base, tabs: tabs.slice(0, 1) }
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: 'tab-a' })).toBe(undefined)
   await ui.unmount()
 })
 

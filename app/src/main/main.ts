@@ -6,6 +6,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, screen, shell 
 import { randomBytes } from 'node:crypto'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
 import type { Job, Provider } from '../../../types'
@@ -213,6 +214,8 @@ async function snapshot() {
     recent: config.recent,
     pinned: config.pinned,
     codexModel: config.codexModel,
+    codexAccounts: await readCodexAccounts(),
+    codexAccount: await readCodexAccount(),
     mode: config.mode,
     efforts,
     companion: config.companion,
@@ -974,6 +977,19 @@ function wireIpc() {
     saveConfig()
     send('state', await snapshot())
   })
+  // the Codex account jobs run on: round the signed-in ones
+  handle('codexAccountNext', async () => {
+    const accounts = await readCodexAccounts()
+    if (!accounts.length) return
+    const current = await readCodexAccount()
+    const at = accounts.findIndex(one => one.name === current)
+    const next = accounts[(at + 1) % accounts.length]!
+    await mkdir(join(PLUGIN_ROOT, 'status'), { recursive: true })
+    const temp = `${CODEX_ACCOUNT_FILE}.tmp-${randomBytes(6).toString('hex')}`
+    await writeFile(temp, next.name + '\n', { encoding: 'utf8', flag: 'wx' })
+    await rename(temp, CODEX_ACCOUNT_FILE)
+    send('state', await snapshot())
+  })
   handle('setMode', async (mode: unknown) => {
     config.mode = mode === 'workspace-write' ? 'workspace-write' : 'read-only'
     saveConfig()
@@ -1209,6 +1225,58 @@ async function setCompanion(mode: Config['companion']) {
   if (mode !== 'always' && !window) openMain()
   await updateCompanion()
   send('state', await snapshot())
+}
+
+/** Codex sign-ins Bridge can run jobs on: Codex's own (~/.codex, "main") and each ~/.codex-<name>
+ * folder signed in with CODEX_HOME=~/.codex-<name> codex login, each with its plan (plus, team...).
+ * pyr.sh reads the pick from <plugin>/status/codex-account. Only the plan's name is read from a
+ * sign-in; its tokens never leave the file. */
+type CodexAccount = { name: string; plan: string }
+const CODEX_ACCOUNT_FILE = join(PLUGIN_ROOT, 'status', 'codex-account')
+
+async function codexPlan(file: string): Promise<string | null> {
+  let auth: { tokens?: { id_token?: unknown } }
+  try {
+    auth = JSON.parse(await readFile(file, 'utf8')) as typeof auth
+  } catch {
+    return null
+  }
+  try {
+    const token = auth.tokens?.id_token
+    if (typeof token !== 'string') return ''
+    const claims = JSON.parse(Buffer.from(token.split('.')[1] ?? '', 'base64url').toString('utf8')) as Record<string, { chatgpt_plan_type?: unknown } | undefined>
+    const plan = claims['https://api.openai.com/auth']?.chatgpt_plan_type
+    return typeof plan === 'string' ? plan.replace(/[^a-z0-9-]/g, '').slice(0, 20) : ''
+  } catch {
+    return ''
+  }
+}
+
+async function readCodexAccounts(): Promise<CodexAccount[]> {
+  const home = homedir()
+  let entries: string[] = []
+  try {
+    entries = await readdir(home)
+  } catch {
+    return []
+  }
+  const accounts: CodexAccount[] = []
+  for (const entry of entries) {
+    const match = /^\.codex(?:-([a-z0-9-]{1,40}))?$/.exec(entry)
+    if (!match) continue
+    const plan = await codexPlan(join(home, entry, 'auth.json'))
+    if (plan !== null) accounts.push({ name: match[1] ?? 'main', plan })
+  }
+  return accounts.sort((a, b) => (a.name === 'main' ? -1 : b.name === 'main' ? 1 : a.name.localeCompare(b.name)))
+}
+
+/** The picked account's name ("main" when none is picked). */
+async function readCodexAccount(): Promise<string> {
+  try {
+    return (await readFile(CODEX_ACCOUNT_FILE, 'utf8')).replace(/[^a-z0-9-]/g, '').slice(0, 40) || 'main'
+  } catch {
+    return 'main'
+  }
 }
 
 /** The window, brought up; made again where it was closed while the companion stayed. */

@@ -8,7 +8,7 @@
 A Claude Code plugin and a desktop app, on the subscriptions you already have.</p>
 
 <p align="center">
-  <img alt="Version 0.6.3" src="https://img.shields.io/badge/version-0.6.3-d97757?style=flat-square">
+  <img alt="Version 0.6.4" src="https://img.shields.io/badge/version-0.6.4-d97757?style=flat-square">
   <img alt="A Claude Code plugin" src="https://img.shields.io/badge/Claude%20Code-plugin-151413?style=flat-square">
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-5f6f45?style=flat-square">
 </p>
@@ -35,6 +35,7 @@ The desktop app, also called **Bridge**, is the command center: every workflow, 
 <details>
 <summary><b>What's new</b></summary>
 
+- **0.6.4** The pane has a tab for each workflow and follows the one your chat runs; Codex jobs can run on more than one ChatGPT account, picked in Bridge.
 - **0.6.3** Ask Codex from the pane opens Bridge on its Codex page; a companion switch you can see; the companion stays above other windows.
 - **0.6.2** Bridge in the Start menu; the companion always on; the pane on white; the drawn look's tabs fixed.
 - **0.6.0** The steps of each workflow size are yours to edit.
@@ -75,7 +76,7 @@ The plugin has five parts:
 - **A skill** that tells Claude what to hand off (edits, tests, code reading, reviews), what to keep (hard problems, design taste, anything that publishes or touches secrets), how to brief Codex, and to check every result before showing it to you.
 - **A job script** (`skills/codex-bridge/pyr.sh`) that runs one Codex job and gives Claude only Codex's final answer, not the long log.
 - **A Gemini script** (`skills/codex-bridge/agy.sh`) that runs one Gemini job through Antigravity CLI. Gemini answers in text only: it can read files but cannot edit them or run commands, and the script never bypasses Antigravity's permission checks.
-- **The Bridge pane** beside the chat (`/codex` opens it), drawn in the app's look, terminal or hand-drawn. It shows the whole workflow on top, every step in its lane, and the step in focus below (what it is doing, or the review's points and countdown). Approve, pause or decline a review there; anything you want to say (a workflow to start, a note to steer, a change to a review) goes in the chat beside it. With no workflow it shows how one goes, the last workflow and the recent Codex and Gemini runs; click a run for its brief and reply. **Ask Codex ↗** opens Bridge on its Codex page with the box addressed to Codex, to ask it straight without Claude in between. It is laid out for the pane's width, wide or narrow. In the terminal look it sits on dark or on white (for Claude Code's light theme): set "Claude pane" in Bridge's settings.
+- **The Bridge pane** beside the chat (`/codex` opens it), drawn in the app's look, terminal or hand-drawn. It shows the whole workflow on top, every step in its lane, and the step in focus below (what it is doing, or the review's points and countdown). Approve, pause or decline a review there; anything you want to say (a workflow to start, a note to steer, a change to a review) goes in the chat beside it. With no workflow it shows how one goes, the last workflow and the recent Codex and Gemini runs; click a run for its brief and reply. **Ask Codex ↗** opens Bridge on its Codex page with the box addressed to Codex, to ask it straight without Claude in between. It is laid out for the pane's width, wide or narrow. With several workflows running (in any folder or chat) it has a tab for each: it follows the one your chat runs, and a click shows another, until your chat starts a new one. Its buttons act on the workflow shown. In the terminal look it sits on dark or on white (for Claude Code's light theme): set "Claude pane" in Bridge's settings.
 - **The Bridge app** (below), with the console as a fallback inside Claude Code for terminal and SSH use.
 
 ## The Bridge app
@@ -178,6 +179,14 @@ By default jobs run on `gpt-6.2-sol` at `high` reasoning effort, which suits a C
 ```
 
 `CODEX_BIN` points the script at a specific `codex` executable.
+
+**More than one ChatGPT account or workspace** (say Plus and a Business seat): give each its own Codex sign-in folder, then pick which one jobs run on in Bridge under **Settings › Codex account**. Codex's own sign-in (`~/.codex`) is "main"; for another, sign in once with `CODEX_HOME` set to a `~/.codex-<name>` folder and choose that workspace when asked. In PowerShell (`codex.cmd`, since Windows often blocks `codex` there as a script):
+
+```powershell
+$env:CODEX_HOME = "$HOME\.codex-business"; codex.cmd login; Remove-Item Env:CODEX_HOME
+```
+
+Each job's line on the Codex card ends with the account it ran on. A conversation stays with the account it started on: after a switch, the next prompt starts a new one. Without Bridge, `CODEX_BRIDGE_ACCOUNT=<name>` picks it for one job.
 
 If your `~/.codex/config.toml` sends Codex through a local proxy (`openai_base_url`) that refuses it, a failed job prints a hint. Set `CODEX_BRIDGE_BASE_URL` to `https://chatgpt.com/backend-api/codex` to send this plugin's jobs straight to ChatGPT; your config file is left alone.
 

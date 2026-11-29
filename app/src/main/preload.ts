@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('bridge', {
   setEffort: (provider: Provider, effort: string | null) => ipcRenderer.invoke('setEffort', provider, effort),
   setModel: (model: string) => ipcRenderer.invoke('setModel', model),
   setMode: (mode: string) => ipcRenderer.invoke('setMode', mode),
+  codexAccountNext: call('codexAccountNext'),
   project: call('project'),
   startProject: (goal: string) => ipcRenderer.invoke('startProject', goal),
   setStage: (stage: string) => ipcRenderer.invoke('setStage', stage),

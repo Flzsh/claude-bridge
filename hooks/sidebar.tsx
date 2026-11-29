@@ -10,11 +10,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, On } from 'claude-code'
 
-import type { SidebarState } from '../types'
+import type { SidebarState, SidebarTab } from '../types'
 import { bashPath } from '../core/console'
 import { currentFlow, ofFlow, parseFlow, type FlowEvent } from '../core/flow'
 import { ago, emptyAlt, emptySvg, lastFlow, onWhite, PANE_THEME, PANE_THEME_WHITE, paneAlt, paneModel, paneSvg, pictureWidth, type EmptyModel, type PaneTheme } from '../core/pane'
 import { parseWorkflow, type Workflow } from '../core/workflow'
+import { chooseWorkflow, FLOW_ID, flowOfCommand, readRecord, type Registered } from '../core/workflows'
 import { IDLE_H, SIDEBAR_W, sidebarView, type FlowHead, type Look } from '../core/sidebar'
 import { findBash, openConsole } from './console-pane'
 import { openApp } from './launch'
@@ -51,9 +52,13 @@ const sidebar = atom({ plugin: 'codex-bridge', key: 'sidebar' } as const, NEW_SI
 let cwd = ''
 let root = ''
 let bash = 'bash'
-// The flow file as last read: its size and time, and its events.
-let flowSig = ''
-let events: FlowEvent[] = []
+// Each folder's flow file as last read: its size and time, and its events.
+const flowFiles = new Map<string, { sig: string; events: FlowEvent[] }>()
+// Bridge's record of every workflow (<plugin>/status/flows), read every few polls.
+let registry: Registered[] = []
+let registryAt = 0
+// The flow the pane shows and its folder, which its controls act on.
+let shown: { flow: string | null; dir: string } = { flow: null, dir: '' }
 // The picture is made again only when what it shows changes, so its motion is not restarted.
 let pictureKey = ''
 let picture = { svg: '', alt: '', height: IDLE_H }
@@ -103,9 +108,9 @@ async function readWorkflow($: EngineInterface): Promise<Workflow> {
   }
 }
 
-/** The flow file's events, read again only when the file changed. */
-async function readEvents($: EngineInterface): Promise<FlowEvent[]> {
-  const file = `${cwd}/.bridge/flow.jsonl`
+/** A folder's flow file's events, read again only when the file changed. */
+async function readEvents($: EngineInterface, dir: string): Promise<FlowEvent[]> {
+  const file = `${dir}/.bridge/flow.jsonl`
   let sig = ''
   try {
     if (await $.fs.exists(file)) {
@@ -115,23 +120,50 @@ async function readEvents($: EngineInterface): Promise<FlowEvent[]> {
   } catch {
     sig = ''
   }
-  if (sig !== flowSig) {
-    flowSig = sig
-    events = sig && sig !== 'too-big' ? parseFlow(await readText($, file)) : []
-  }
+  const before = flowFiles.get(dir)
+  if (before && before.sig === sig) return before.events
+  const events = sig && sig !== 'too-big' ? parseFlow(await readText($, file)) : []
+  flowFiles.set(dir, { sig, events })
   return events
 }
 
+const REGISTRY_MS = 4500
+
+/** Bridge's record of workflows in any folder, read every few seconds. */
+async function readRegistry($: EngineInterface, now: number): Promise<Registered[]> {
+  if (now * 1000 - registryAt < REGISTRY_MS) return registry
+  registryAt = now * 1000
+  const dir = `${root}/status/flows`
+  const found: Registered[] = []
+  try {
+    if (await $.fs.exists(dir)) {
+      const files = (await $.fs.list(dir)).filter(entry => entry.kind === 'file' && /^[\w.-]{1,85}\.json$/.test(entry.name))
+      for (const entry of files.slice(-80)) {
+        try {
+          const record = readRecord(await readText($, `${dir}/${entry.name}`))
+          if (record) found.push(record)
+        } catch {
+          // mid-write: the next read sees it
+        }
+      }
+    }
+  } catch {
+    // no registry yet
+  }
+  registry = found
+  return registry
+}
+
 /** A flow's control folders: its own, then the shared one (older builds, or no flow). */
-function controlDirs(flow: string | null): string[] {
-  const shared = `${cwd}/.bridge/control`
+function controlDirs(dir: string, flow: string | null): string[] {
+  const shared = `${dir}/.bridge/control`
   return flow && /^[\w.-]{1,80}$/.test(flow) && !flow.startsWith('.') ? [`${shared}/${flow}`, shared] : [shared]
 }
 
 /** Notes for Claude not yet read: flow.sh marks one .taken when Claude's next step reads it. */
-async function waitingNotes($: EngineInterface, flow: string | null): Promise<number> {
+async function waitingNotes($: EngineInterface, workdir: string, flow: string | null): Promise<number> {
   let count = 0
-  for (const dir of controlDirs(flow)) {
+  for (const dir of controlDirs(workdir, flow)) {
     try {
       if (await $.fs.exists(dir)) count += (await $.fs.list(dir)).filter(entry => entry.kind === 'file' && /^steer-.+\.json$/.test(entry.name)).length
     } catch {
@@ -146,9 +178,14 @@ export async function pollSidebar($: EngineInterface) {
   if (!cwd) return
   const now = (await $.clock.now()) / 1000
   const { look, white } = await readLook($)
-  const all = await readEvents($)
-  const id = currentFlow(all)
+  const here = await readEvents($, cwd)
+  const records = await readRegistry($, now)
+  const choice = await chooseFlow($, records, currentFlow(here), now)
+  const dir = choice.dir
+  const all = sameDir(dir, cwd) ? here : await readEvents($, dir)
+  const id = choice.flow
   const mine = id ? ofFlow(all, id) : []
+  shown = { flow: id, dir }
   const start = mine.find(e => e.kind === 'flow' && e.title !== undefined)
   const head: FlowHead | null =
     id && start
@@ -161,7 +198,7 @@ export async function pollSidebar($: EngineInterface) {
       : null
   // paused by the flow's own pause, or a shared one (older builds)
   let paused = false
-  for (const dir of controlDirs(id)) if (await $.fs.exists(`${dir}/pause.json`)) paused = true
+  for (const one of controlDirs(dir, id)) if (await $.fs.exists(`${one}/pause.json`)) paused = true
   const workflow = await readWorkflow($)
   const view = sidebarView(mine, head, paused, now, workflow)
   const status = currentStatus()
@@ -173,7 +210,7 @@ export async function pollSidebar($: EngineInterface) {
     ? null
     : {
         busy,
-        last: lastFlow(all, id, now),
+        last: lastFlow(all, currentFlow(all) ?? id, now),
         runs: recentRuns().map(job => ({ provider: job.provider, title: job.title, state: job.state, ago: job.endedAgo === null ? 'running' : ago(job.endedAgo) })),
       }
 
@@ -192,7 +229,7 @@ export async function pollSidebar($: EngineInterface) {
     }
   }
 
-  const waiting = await waitingNotes($, id)
+  const waiting = await waitingNotes($, dir, id)
   const before = await read($, sidebar)
   const readAt = waiting < notesBefore ? now : before.notes.readAt !== null && now - before.notes.readAt < READ_SHOWN ? before.notes.readAt : null
   notesBefore = waiting
@@ -203,6 +240,7 @@ export async function pollSidebar($: EngineInterface) {
     white,
     ...picture,
     flow: view ? view.id : null,
+    tabs: choice.tabs,
     live: Boolean(view && !view.finished),
     finished: Boolean(view?.finished),
     paused,
@@ -217,13 +255,52 @@ async function say($: EngineInterface, notice: string | null) {
   await update($, sidebar, state => ({ ...state, notice }))
 }
 
+/** Two paths to one folder (Windows paths: case and slashes ignored). */
+function sameDir(a: string, b: string): boolean {
+  const norm = (path: string) => (/^[A-Za-z]:[\\/]/.test(path) ? path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() : path.replace(/\/+$/, ''))
+  return norm(a) === norm(b)
+}
+
+/** The flow the pane shows, its folder, and the tabs (core/workflows.ts). */
+async function chooseFlow($: EngineInterface, records: readonly Registered[], folderFlow: string | null, now: number): Promise<{ flow: string | null; dir: string; tabs: SidebarTab[] | undefined }> {
+  const { pick, chat } = await read($, sidebar)
+  const choice = chooseWorkflow(records, { pick, chat, folder: folderFlow }, now)
+  return { flow: choice.flow, dir: choice.record?.workdir || cwd, tabs: choice.tabs }
+}
+
+/** A tab picked in the pane: it shows until the chat starts another workflow. */
+async function pickTab($: EngineInterface, flow: string) {
+  await update($, sidebar, state => ({ ...state, pick: flow }))
+  await pollSidebar($)
+}
+
+/** This chat's own flow.sh commands name the workflow it runs: the pane shows that one. A flow.sh
+ * start prints its id; a later command runs in the folder's current flow, or the one it names. */
+export async function noteChatFlow($: EngineInterface, command: string, stdout: string) {
+  const about = flowOfCommand(command, stdout)
+  if (!about) return
+  let flow: string | undefined = 'flow' in about ? about.flow : undefined
+  if (!flow && 'dir' in about) {
+    try {
+      flow = (await readText($, `${about.dir ?? cwd}/.bridge/flow-current`)).trim()
+    } catch {
+      flow = undefined
+    }
+  }
+  if (!flow || !FLOW_ID.test(flow)) return
+  if ((await read($, sidebar)).chat === flow) return
+  await update($, sidebar, state => ({ ...state, chat: flow, pick: null }))
+}
+
 /** Runs flow.sh in this session's folder, as the app and Claude do. */
-/** `flow`: the flow the pane shows, so an answer never lands on one that started meanwhile. */
+/** `flow`: the flow the pane shows, so an answer never lands on one that started meanwhile;
+ * its folder is the one the pane shows, which may not be this session's. */
 async function flowSh($: EngineInterface, args: string[], flow: string | null = null): Promise<{ ok: boolean; out: string }> {
+  const dir = shown.dir || cwd
   try {
     const result = await $.process.run([bash, bashPath(`${root}/skills/codex-bridge/flow.sh`), ...args], {
-      cwd,
-      env: { BRIDGE_WORKDIR: cwd, ...(flow ? { BRIDGE_FLOW_ID: flow } : {}) },
+      cwd: dir,
+      env: { BRIDGE_WORKDIR: dir, ...(flow ? { BRIDGE_FLOW_ID: flow } : {}) },
       timeoutMs: 20_000,
     })
     return { ok: result.exitCode === 0, out: `${result.stdout}\n${result.stderr}`.trim() }
@@ -316,8 +393,8 @@ export function registerSidebar(on: On) {
           {text}
         </Text>
       )
-      const press = (key: string, label: string, text: string, colour: string, onPress: () => unknown, strong = true) => (
-        <Button key={key} label={label} plain onPress={async () => onPress()}>
+      const press = (key: string, _name: string, text: string, colour: string, onPress: () => unknown, strong = true) => (
+        <Button key={key} label={text} plain dimColor={strong ? undefined : true} onPress={async () => onPress()}>
           <Text color={colour} weight={strong ? 'semibold' : undefined} {...style}>
             {text}
           </Text>
@@ -361,15 +438,24 @@ export function registerSidebar(on: On) {
           padding={0}
           minHeight={e.props.scroll.bodyRows}
         >
+          {st.tabs && st.tabs.length > 1 ? (
+            <Box flexDirection="row" gap="xs" flexWrap="wrap" paddingX="lg" paddingTop="sm">
+              {st.tabs.map(tab => {
+                const mark = tab.mark === 'waiting' ? '◇' : tab.mark === 'paused' ? '‖' : tab.mark === 'done' ? '✓' : '✻'
+                const name = tab.title.length > 16 ? `${tab.title.slice(0, 15)}…` : tab.title
+                return press(`tab-${tab.flow}`, name, `${tab.active ? '▸ ' : ''}${mark} ${say(name)}`, tab.active ? th.accent : tab.mark === 'waiting' ? th.warn : th.dim, () => pickTab($, tab.flow), tab.active)
+              })}
+            </Box>
+          ) : null}
           {pictureEl}
           <Box flexDirection="column" gap="xs" paddingX="lg" paddingBottom="md">
             {st.claude?.busy && st.claude.detail ? words(`Claude now: ${st.claude.detail}`, th.dim, 'truncate-end') : null}
             {parts}
             {st.notice ? words(st.notice) : null}
             <Box flexDirection="row" gap="xs" flexWrap="wrap" justifyContent="flex-end">
-              {st.look === 'cli' ? press('pane-white', st.white ? 'Dark pane' : 'White pane', st.white ? '◑ dark' : '◐ white', th.dim, () => toggleWhite($), false) : null}
-              {press('open-app', 'Open app', say('Open app ↗'), th.dim, () => openApp($, root, cwd), false)}
-              {press('ask-codex', 'Ask Codex', say('Ask Codex ↗'), th.ok, () => askCodex($), false)}
+              {st.look === 'cli' ? press('pane-white', 'Pane colour', st.white ? '◑ dark' : '◐ white', th.dim, () => toggleWhite($), false) : null}
+              {press('open-app', 'Open app', say('App ↗'), th.dim, () => openApp($, root, cwd), false)}
+              {press('ask-codex', 'Ask Codex', say('Codex ↗'), th.ok, () => askCodex($), false)}
             </Box>
             {await runsSection($, { Box, Button, Markdown, Text }, th)}
           </Box>
@@ -421,8 +507,19 @@ export function registerSidebar(on: On) {
       )
     }
 
+    const tabsEl = st.tabs && st.tabs.length > 1 ? (
+      <Box flexDirection="row" gap="sm" flexWrap="wrap">
+        {st.tabs.map(tab => {
+          const mark = tab.mark === 'waiting' ? '◇' : tab.mark === 'paused' ? '‖' : tab.mark === 'done' ? '✓' : '✻'
+          const name = tab.title.length > 16 ? `${tab.title.slice(0, 15)}…` : tab.title
+          return <Button key={`tab-${tab.flow}`} label={`${tab.active ? '▸ ' : ''}${mark} ${name}`} plain dimColor={tab.active ? undefined : true} onPress={() => pickTab($, tab.flow)} />
+        })}
+      </Box>
+    ) : null
+
     return (
       <Box flexDirection="column">
+        {tabsEl}
         {pictureEl}
         {claudeNow}
         {controls}

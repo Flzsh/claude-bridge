@@ -37,6 +37,9 @@ group('codex jobs', () => {
     expect(job?.state).toBe('running')
     expect(job?.seconds).toBe(134)
     expect(headline(job!)).toBe('Sol 6.1 · ultra')
+    // the Codex account it ran on, when the run says
+    expect(headline(toJob('b', status({ account: 'business' }), 1134)!)).toBe('Sol 6.1 · ultra · business')
+    expect(toJob('b', status({ account: 'Bad<name>' }), 1134)!.account).toBe('adname')
     expect(timing(job!)).toBe('running 2m 14s')
     expect(detail(job!)).toBe('Fix the planner bug · canvas-harness')
     expect(isVisible(job!)).toBe(true)

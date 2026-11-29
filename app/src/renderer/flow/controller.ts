@@ -22,6 +22,9 @@ export type Settings = {
   recent: string[]
   pinned: boolean
   codexModel: string
+  /** The Codex sign-ins jobs can run on, and the one picked (its name; "main" is Codex's own). */
+  codexAccounts: { name: string; plan: string }[]
+  codexAccount: string
   models: string[]
   mode: 'read-only' | 'workspace-write'
   efforts: Record<Provider, string | null>
@@ -75,6 +78,7 @@ export type BridgeApi = {
   setEffort(provider: Provider, effort: string | null): Promise<unknown>
   setModel(model: string): Promise<void>
   setMode(mode: string): Promise<void>
+  codexAccountNext(): Promise<void>
   pin(): Promise<void>
   companionToggle(): Promise<void>
   paneToggle(): Promise<void>
@@ -440,4 +444,13 @@ export function gateOptions(gate: Step, paused = false): { word: string; answer:
 export function gateLeft(gate: Step, at: number): number | null {
   if (gate.noAuto || typeof gate.until !== 'number' || typeof gate.wait !== 'number') return null
   return Math.max(0, Math.ceil(gate.until - at))
+}
+
+/** A Codex account as the settings show it: its name and plan ("business · Business"). */
+export function accountWords(st: { codexAccounts: { name: string; plan: string }[]; codexAccount: string }, capital = false): string {
+  const plans: Record<string, string> = { plus: 'Plus', pro: 'Pro', team: 'Business', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', free: 'Free' }
+  const one = st.codexAccounts.find(account => account.name === st.codexAccount)
+  if (!one) return st.codexAccount === 'main' ? (capital ? 'Not signed in' : 'not signed in') : `${st.codexAccount} · ${capital ? 'Not signed in' : 'not signed in'}`
+  const plan = plans[one.plan] ?? one.plan
+  return plan ? `${one.name} · ${plan}` : one.name
 }

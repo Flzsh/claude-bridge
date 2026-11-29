@@ -5,7 +5,7 @@ import { currentStage, projectSize, stagesFor } from '../core/console'
 import { registerConsole, startConsole } from './console-pane'
 import { loadEfforts } from './efforts'
 import { pollRuns, startRuns } from './runs'
-import { openSidebar, pollSidebar, registerSidebar, startSidebar } from './sidebar'
+import { noteChatFlow, openSidebar, pollSidebar, registerSidebar, startSidebar } from './sidebar'
 import { describeTool, heartbeat, statusInit, writeStatus } from './status'
 
 // The shared project's stage in this session's folder (.bridge/project.md).
@@ -144,7 +144,18 @@ export const register: Register = on => {
   })
   on('tool.call', async ($, e, next) => {
     if ((e as { agentId?: string }).agentId === undefined) void writeStatus($, 'tool', describeTool(e.tool, e as unknown as Record<string, unknown>))
-    return next(e)
+    const answered = await next(e)
+    // this chat's flow.sh commands tell the pane which workflow is its own
+    try {
+      if (e.tool === 'Bash' || (e.tool as string) === 'PowerShell') {
+        const command = (e as unknown as { command?: unknown }).command
+        const result = (answered as { result?: { stdout?: unknown } }).result
+        if (typeof command === 'string' && /flow\.sh/.test(command)) await noteChatFlow($, command, typeof result?.stdout === 'string' ? result.stdout : '')
+      }
+    } catch {
+      // the tool's own answer goes on as it was
+    }
+    return answered
   })
   on('turn.complete', async ($, e, next) => {
     if ((e as { agentId?: string }).agentId === undefined) void writeStatus($, 'idle')

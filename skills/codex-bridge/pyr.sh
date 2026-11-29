@@ -5,6 +5,9 @@
 # Model: CODEX_BRIDGE_MODEL (default gpt-6.2-sol). Effort: the one picked on the
 # card (codexEffort in <plugin>/settings.json), else CODEX_BRIDGE_EFFORT, else high.
 # CODEX_BIN picks the codex executable.
+# Account: the one picked in Bridge (<plugin>/status/codex-account), else CODEX_BRIDGE_ACCOUNT:
+# the <name> of a ~/.codex-<name> sign-in folder (made with CODEX_HOME=~/.codex-<name> codex login);
+# "main" or none is Codex's own sign-in (CODEX_HOME if set, else ~/.codex).
 # CODEX_BRIDGE_BASE_URL optionally overrides openai_base_url for this job.
 # CODEX_BRIDGE_RESUME=<session id> continues that Codex conversation instead of
 # starting a new one; the status line ends with session=<id> for the next turn.
@@ -20,6 +23,29 @@ MODEL="${CODEX_BRIDGE_MODEL:-gpt-6.2-sol}"
 # The card writes settings.json as one line of JSON, letters only in the values.
 PICKED="$(sed -n 's/.*"codexEffort":"\([a-z]*\)".*/\1/p' "$PLUGIN_ROOT/settings.json" 2>/dev/null | head -1)"
 EFFORT="${PICKED:-${CODEX_BRIDGE_EFFORT:-high}}"
+
+# Which Codex sign-in the job runs on. Names are lower-case letters, digits and dashes.
+ACCOUNT=""
+[ -f "$PLUGIN_ROOT/status/codex-account" ] && ACCOUNT="$(tr -cd 'a-z0-9-' < "$PLUGIN_ROOT/status/codex-account" | cut -c1-40)"
+[ -n "$ACCOUNT" ] || ACCOUNT="$(printf %s "${CODEX_BRIDGE_ACCOUNT:-}" | tr -cd 'a-z0-9-' | cut -c1-40)"
+if [ -n "$ACCOUNT" ] && [ "$ACCOUNT" != main ]; then
+  ACCOUNT_HOME="$HOME/.codex-$ACCOUNT"
+  [ -f "$ACCOUNT_HOME/auth.json" ] || {
+    echo "Codex account '$ACCOUNT' is not signed in. Sign it in once: CODEX_HOME=~/.codex-$ACCOUNT codex login (or pick another account in Bridge)" >&2; exit 2;
+  }
+  # Codex on Windows reads a Windows path
+  if command -v cygpath >/dev/null 2>&1; then export CODEX_HOME="$(cygpath -w "$ACCOUNT_HOME")"; else export CODEX_HOME="$ACCOUNT_HOME"; fi
+else
+  ACCOUNT=main
+  ACCOUNT_HOME="${CODEX_HOME:-$HOME/.codex}"
+  command -v cygpath >/dev/null 2>&1 && ACCOUNT_HOME="$(cygpath -u "$ACCOUNT_HOME")"
+fi
+# What the card shows: the account's name, or for Codex's own sign-in its plan (plus, team...).
+ACCOUNT_LABEL="$ACCOUNT"
+if [ "$ACCOUNT" = main ] && command -v node >/dev/null 2>&1; then
+  PLAN="$(node -e 'try { const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tokens.id_token; const p = JSON.parse(Buffer.from(t.split(".")[1], "base64url")); console.log(p["https://api.openai.com/auth"].chatgpt_plan_type || "") } catch {}' "$ACCOUNT_HOME/auth.json" 2>/dev/null | tr -cd 'a-z0-9-' | cut -c1-20)"
+  [ -n "$PLAN" ] && ACCOUNT_LABEL="$PLAN"
+fi
 
 case "$SANDBOX" in read-only|workspace-write) ;; *) echo "sandbox must be read-only or workspace-write" >&2; exit 2 ;; esac
 [ -f "$BRIEF" ] || { echo "brief file not found: $BRIEF" >&2; exit 2; }
@@ -51,14 +77,19 @@ TITLE="$(grep -m1 -v '^[[:space:]]*$' "$RUN/brief.md" | tr '\t' ' ' | tr -d '\00
 bridge_brief "$RUN/brief.md" "$RUN/sent.md"
 START=$(date +%s)
 write_status() { # state exit
-  printf '{"provider":"codex","origin":"%s","session":"%s","model":"%s","effort":"%s","title":"%s","workdir":"%s","startedAt":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
-    "$(printf %s "${BRIDGE_ORIGIN:-claude}" | tr -cd "a-z")" "$SESSION" "$(printf %s "$MODEL" | tr -d '\000-\037"\134')" "$(printf %s "$EFFORT" | tr -d '\000-\037"\134')" "$TITLE" \
+  printf '{"provider":"codex","origin":"%s","session":"%s","model":"%s","effort":"%s","account":"%s","title":"%s","workdir":"%s","startedAt":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
+    "$(printf %s "${BRIDGE_ORIGIN:-claude}" | tr -cd "a-z")" "$SESSION" "$(printf %s "$MODEL" | tr -d '\000-\037"\134')" "$(printf %s "$EFFORT" | tr -d '\000-\037"\134')" "$ACCOUNT_LABEL" "$TITLE" \
     "$(basename -- "$WORKDIR" | tr -d '\000-\037"\134')" "$START" "$1" "$2" \
     "$([ "$1" = running ] && echo null || date +%s)" > "$RUN/status.json.tmp" && mv -f "$RUN/status.json.tmp" "$RUN/status.json"
 }
 
 # Session ids are letters, digits and dashes; anything else is dropped.
 RESUME="$(printf %s "${CODEX_BRIDGE_RESUME:-}" | tr -cd 'A-Za-z0-9-')"
+# A conversation lives in the sign-in folder it started in: one from another account starts afresh.
+if [ -n "$RESUME" ] && [ -z "$(find "$ACCOUNT_HOME/sessions" -name "*$RESUME*" -print -quit 2>/dev/null)" ]; then
+  echo "note: that conversation belongs to another Codex account, so this one starts a new conversation on $ACCOUNT_LABEL" >&2
+  RESUME=""
+fi
 SESSION="$RESUME"
 
 DONE=0
@@ -107,9 +138,9 @@ FOUND="$(sed -n 's/^session id: *\([A-Za-z0-9-]*\).*/\1/p' "$RUN/log.txt" | head
 if [ "$CODE" = 0 ] && [ -s "$RUN/result.md" ]; then write_status done 0; else [ "$CODE" = 0 ] && CODE=1; write_status failed "$CODE"; fi
 DONE=1
 bridge_flow_finish "$CODE"
-bridge_log "Codex · $MODEL · $EFFORT" "$RUN/result.md" "$CODE"
+bridge_log "Codex · $MODEL · $EFFORT · $ACCOUNT_LABEL" "$RUN/result.md" "$CODE"
 
-echo "model=$MODEL effort=$EFFORT exit=$CODE time=$(( $(date +%s) - START ))s run=$RUN session=$SESSION"
+echo "model=$MODEL effort=$EFFORT account=$ACCOUNT_LABEL exit=$CODE time=$(( $(date +%s) - START ))s run=$RUN session=$SESSION"
 if [ -s "$RUN/result.md" ]; then
   cat "$RUN/result.md"; echo
 else

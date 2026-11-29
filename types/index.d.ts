@@ -10,6 +10,8 @@ export type Job = {
   origin: 'claude' | 'app'
   model: string
   effort: string
+  /** The Codex account (sign-in) it ran on: a ~/.codex-<name> folder's name, or the main sign-in's plan; empty for older runs and Gemini. */
+  account: string
   title: string
   workdir: string
   state: JobState
@@ -53,6 +55,9 @@ export type ConsoleState = {
   log: LogItem[]
 }
 
+/** A tab on the Bridge pane: a workflow, and how it stands. */
+export type SidebarTab = { flow: string; title: string; mark: 'waiting' | 'paused' | 'working' | 'done'; active: boolean }
+
 /** The Bridge pane: its picture of the workflow, and what its controls act on. */
 export type SidebarState = {
   /** The app's look, which the picture is drawn in. */
@@ -80,6 +85,12 @@ export type SidebarState = {
   sends: number
   /** The pane was opened this session (so a reload does not open it again). */
   opened: boolean
+  /** The workflows to switch between, when more than one runs (any folder or chat). */
+  tabs?: SidebarTab[]
+  /** The tab the person picked; null: the one this chat uses, or the folder's newest. */
+  pick?: string | null
+  /** The workflow this chat last ran, from its own flow.sh commands. */
+  chat?: string | null
 }
 
 /** What was sent to Codex and what came back, for an expanded task. */

@@ -7,7 +7,7 @@
 
 import { stagesFor, type Size } from '../../../../core/console'
 import { graphCell, layout, LANE, LANES, GAP, type Lane, type Step } from '../../../../core/flow'
-import { gateLeft, gateOptions, type Flow, type Frame, type Pane } from './controller'
+import { accountWords, gateLeft, gateOptions, type Flow, type Frame, type Pane } from './controller'
 import { StepsEditor } from './steps'
 import { TabStrip, tabKey } from './tabs'
 import { JOIN, Term } from './term'
@@ -699,6 +699,7 @@ export class CliView {
     row('codex model', st.codexModel, () => void flow.api.setModel(cycle(st.models, st.codexModel)))
     row('codex effort', st.efforts.codex ?? 'default', () => void flow.api.setEffort('codex', cycle([null, ...st.effortChoices.codex], st.efforts.codex)))
     row('codex edits', st.mode === 'workspace-write' ? 'may edit files' : 'read only', () => void flow.api.setMode(st.mode === 'workspace-write' ? 'read-only' : 'workspace-write'))
+    row('codex account', accountWords(st), st.codexAccounts.length > 1 ? () => void flow.api.codexAccountNext() : null)
     row('gemini effort', st.efforts.gemini ?? 'default', () => void flow.api.setEffort('gemini', cycle([null, ...st.effortChoices.gemini], st.efforts.gemini)))
     y++
     row('steps', 'edit the steps ›', () => flow.openSteps(), C.claude)

@@ -6,7 +6,7 @@
 
 import { stagesFor, type Size } from '../../../../core/console'
 import { fold, LANE, LANES, type Lane, type Step } from '../../../../core/flow'
-import { gateLeft, gateOptions, type Flow, type Frame, type Pane } from './controller'
+import { accountWords, gateLeft, gateOptions, type Flow, type Frame, type Pane } from './controller'
 import { StepsEditor } from './steps'
 import { TabStrip, tabKey } from './tabs'
 import {
@@ -404,6 +404,7 @@ export class DrawnView {
     if (act === 'codex-effort') void flow.api.setEffort('codex', cycle([null, ...st.effortChoices.codex], st.efforts.codex))
     if (act === 'gemini-effort') void flow.api.setEffort('gemini', cycle([null, ...st.effortChoices.gemini], st.efforts.gemini))
     if (act === 'mode') void flow.api.setMode(st.mode === 'workspace-write' ? 'read-only' : 'workspace-write')
+    if (act === 'codex-account') void flow.api.codexAccountNext()
     if (act === 'flow' && value) void flow.api.showFlow(value)
     if (act === 'steps') flow.openSteps()
   }
@@ -832,6 +833,7 @@ export class DrawnView {
     html += row('Codex model', st.codexModel, 'model')
     html += row('Codex effort', st.efforts.codex ?? 'Default', 'codex-effort')
     html += row('Codex edits', st.mode === 'workspace-write' ? 'May edit files' : 'Read only', 'mode')
+    html += row('Codex account', accountWords(st, true), 'codex-account')
     html += row('Gemini effort', st.efforts.gemini ?? 'Default', 'gemini-effort')
     html += row('Steps', 'Edit the steps ›', 'steps')
     if (st.bashError) html += `<div class="d-empty">${esc(st.bashError)}</div>`
