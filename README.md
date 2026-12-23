@@ -244,8 +244,8 @@ Bridge has no server and sends nothing anywhere itself: the only traffic is Code
 
 ## License and credits
 
-The code, and all art without the three characters in it, is [MIT](LICENSE).
+The code, and all art without the three characters in it, is [MIT](LICENSE). The app's reading font is [Literata](https://github.com/googlefonts/literata), under the [SIL Open Font License 1.1](https://openfontlicense.org).
 
-**The three characters are not.** Their pictures come from [CrossPet](https://github.com/lokicorvus/crosspet) under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): credit them, no commercial use, share changes under the same license. GPT's design is by **ZipZipPipe** (Bilibili); Claude's and Gemini's are popular community designs. Only the three pictures were taken; every movement, scene, prop, floor and line of code was made for Bridge. The pictures and their full credits are in [`app/cast`](app/cast/LICENSE.md).
+**The three characters are not.** Their pictures come from [CrossPet](https://github.com/lokicorvus/crosspet) under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): credit them, no commercial use, share changes under the same license. GPT's design is by **ZipZipPipe** (Bilibili); Claude's and Gemini's are popular community designs. Only the three pictures were taken; every movement, scene, prop, floor and line of code was made for Bridge. The pictures and their full credits are in [`app/cast`](app/cast/LICENSE.md). The two pictures of them on this page carry the same license.
 
 This is a fan project, made for fun and not for sale. It is not made, approved or sponsored by Anthropic, OpenAI or Google; their product names are their trademarks.

@@ -48,6 +48,8 @@ mkdirSync(join(dist, 'fonts'), { recursive: true })
 for (const name of ['literata-latin-wght-normal.woff2', 'literata-latin-wght-italic.woff2']) {
   cpSync(join(fonts, name), join(dist, 'fonts', name))
 }
+// Its license asks to travel with every copy of the font.
+cpSync(join(fonts, '../LICENSE'), join(dist, 'fonts/LICENSE'))
 // Written last: launch.js treats the build as current only when this exists.
 writeFileSync(join(dist, '.complete'), new Date().toISOString())
 }

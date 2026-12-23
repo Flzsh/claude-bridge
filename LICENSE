@@ -19,3 +19,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+The MIT License above does not cover the three characters: the pictures in
+app/cast/, and the pictures in docs/images/ that show them, are licensed under
+CC BY-NC-SA 4.0 (credit, no commercial use, same license). They come from
+CrossPet. See app/cast/LICENSE.md.
