@@ -21,7 +21,7 @@ CrossPet made the pictures with AI image tools, from these character designs:
 | Claude | The community's popular Claude character: long copper-orange hair, an orange flower, a book |
 | Gemini | The community's popular Gemini character: cat ears, eyes of two colors, four-pointed stars |
 
-CrossPet's own terms and full credits: [characters/LICENSE.md](https://github.com/lokicorvus/crosspet/blob/630c196da2c0390c5afe458d6b18afe689d22479/characters/LICENSE.md).
+CrossPet licenses what is its own to license; the rights in the community's designs stay with the people who made them. Its own terms and full credits: [characters/LICENSE.md](https://github.com/lokicorvus/crosspet/blob/630c196da2c0390c5afe458d6b18afe689d22479/characters/LICENSE.md).
 
 ## What Bridge changes
 
