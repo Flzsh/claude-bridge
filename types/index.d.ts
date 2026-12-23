@@ -4,6 +4,8 @@ export type Provider = 'codex' | 'gemini'
 
 export type Job = {
   id: string
+  /** The Claude Code chat that started it; empty for the app's own runs and older ones. */
+  chat: string
   /** Who ran it: Codex (pyr.sh) or Gemini (agy.sh). Runs from 0.1.0 have no provider and are Codex. */
   provider: Provider
   /** Who started it: Claude (through the skill or the console in Claude) or the Bridge app. */

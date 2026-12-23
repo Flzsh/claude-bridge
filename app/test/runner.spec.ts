@@ -71,6 +71,14 @@ test('concurrent Gemini runs use separate briefs and the requested conversation'
   assert.deepEqual(await readdir(deps.paths.briefsDir), [])
 })
 
+test('a job says how hard to think, for either program', { timeout: 10000 }, async t => {
+  const { request, deps } = await fixture(t)
+  const script = (name: string) => `printf "model=m effort=\${${name}:-none} exit=0 time=1s run=x\\nok\\n"\n`
+  await writeFile(join(deps.paths.scriptsDir, 'agy.sh'), script('AGY_EFFORT'))
+  await writeFile(join(deps.paths.scriptsDir, 'pyr.sh'), script('CODEX_BRIDGE_EFFORT'))
+  for (const provider of ['codex', 'gemini'] as const) assert.equal((await startRun({ ...request, provider, effort: 'medium' }, deps).done).effort, 'medium')
+})
+
 test('stop waits for a sleeping child to exit and removes the brief', { timeout: 12000 }, async t => {
   const { root, request, deps } = await fixture(t)
   const marker = join(root, 'child.pid')

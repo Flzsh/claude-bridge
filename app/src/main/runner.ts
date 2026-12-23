@@ -97,6 +97,7 @@ export const startRun: StartRun = (request, { paths, bash }) => {
   // Extra variables join the run to the flow (BRIDGE_STEP and friends); only BRIDGE_* names pass.
   const extra = Object.fromEntries(Object.entries(request.env ?? {}).filter(([key]) => /^BRIDGE_[A-Z_]+$/.test(key)))
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra, BRIDGE_ORIGIN: 'app' }
+  if (request.effort) env[codex ? 'CODEX_BRIDGE_EFFORT' : 'AGY_EFFORT'] = request.effort
   if (codex) {
     if (request.model !== undefined) env.CODEX_BRIDGE_MODEL = request.model
     env.CODEX_BRIDGE_RESUME = request.session ?? ''

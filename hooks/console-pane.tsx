@@ -4,7 +4,6 @@ import type { EngineInterface, On } from 'claude-code'
 import type { ConsoleState, Provider } from '../types'
 import {
   bashPath,
-  CODEX_MODELS,
   type Command,
   consoleBrief,
   HELP,
@@ -19,6 +18,7 @@ import {
   withEntries,
   withSize,
 } from '../core/console'
+import { choiceName, codexChoices, parseModels } from '../core/models'
 import { setEffort } from './efforts'
 import { openApp } from './launch'
 import { NO_EFFORTS } from '../core/jobs'
@@ -96,6 +96,11 @@ async function appendLog($: EngineInterface, who: string, text: string) {
 /** Removes a file the plugin wrote (its file calls can't delete). Best effort. */
 async function removeFile($: EngineInterface, path: string) {
   await $.process.run(['node', '-e', 'require("fs").rmSync(process.argv[1], { force: true })', path], { timeoutMs: 15_000 }).catch(() => undefined)
+}
+
+/** What the accounts can run, as the job scripts last read it. */
+async function readModels($: EngineInterface) {
+  return parseModels(await $.fs.read(`${root}/status/models.json`).catch(() => null))
 }
 
 async function note($: EngineInterface, text: string) {
@@ -198,9 +203,8 @@ async function apply($: EngineInterface, command: Command) {
       await update($, consoleState, state => ({ ...state, provider: command.provider }))
       return note($, `${providerName(command.provider)} answers now.`)
     case 'model':
-      if (!(CODEX_MODELS as readonly string[]).includes(command.model)) {
-        return note($, `Codex models here: ${CODEX_MODELS.join(', ')}`)
-      }
+      const choices = codexChoices(await readModels($), null)
+      if (!choices.includes(command.model)) return note($, `Codex models here: ${choices.join(', ')}`)
       await update($, consoleState, state => ({ ...state, codexModel: command.model }))
       return note($, `Codex model: ${modelName(command.model)}.`)
     case 'effort': {
@@ -317,6 +321,7 @@ export function registerConsole(on: On) {
     const { Box, Input, Markdown, Select, Text } = $.ui.resolve(e)
     const state = await read($, consoleState)
     const picked = await read($, efforts)
+    const models = await readModels($)
     const provider = state.provider
     const effort = picked[provider]
     const room = Math.max(4, (e.viewport?.rows ?? 40) - 14)
@@ -352,7 +357,7 @@ export function registerConsole(on: On) {
               key="console-model"
               label="Model"
               value={state.codexModel}
-              options={CODEX_MODELS.map(model => ({ value: model, label: modelName(model) }))}
+              options={codexChoices(models, null, state.codexModel).map(model => ({ value: model, label: choiceName(models, null, model) }))}
               onSelect={value => void apply($, { kind: 'model', model: value })}
             />
           )}

@@ -3,7 +3,10 @@
 // calls these actions; nothing here knows how it looks.
 
 import { fold, focusAt, LANE, type FlowEvent, type Lane, type Step } from '../../../../core/flow'
+import type { Plan, Suggestion } from '../../../../core/plans'
+import type { Usage } from '../../../../core/usage'
 import type { Workflow } from '../../../../core/workflow'
+import type { DeskPatch, Papers, Prefs, Roof } from '../../pets/share'
 
 /** How many events have happened by t (events are sorted by time). */
 function countBy(events: readonly FlowEvent[], t: number): number {
@@ -12,7 +15,8 @@ function countBy(events: readonly FlowEvent[], t: number): number {
   return lo
 }
 
-export type Theme = 'cli' | 'drawn'
+export type Theme = 'house' | 'cli' | 'drawn'
+export const THEMES: readonly Theme[] = ['house', 'cli', 'drawn']
 export type Provider = 'codex' | 'gemini'
 export type GateAnswer = 'approve' | 'decline' | 'steer'
 export type FlowInfo = { id: string; title: string; size: string | null; t: number; state: string | null }
@@ -28,6 +32,8 @@ export type Settings = {
   /** Where "auto" falls back. */
   codexFallback: string
   models: string[]
+  /** How each is shown: "Newest Astra (6.3)". */
+  modelNames?: Record<string, string>
   mode: 'read-only' | 'workspace-write'
   efforts: Record<Provider, string | null>
   effortChoices: Record<Provider, string[]>
@@ -44,7 +50,17 @@ export type Settings = {
   claudeBusy?: boolean
   /** The owner's steps for each size (the step editor's), else the defaults. */
   workflow?: Workflow
+  /** The owner's own workflows by name, and one an AI suggests. */
+  plans?: Plan[]
+  suggestion?: Suggestion | null
+  /** An AI is shaping one now. */
+  shaping?: { who: 'claude' | Provider; since: number } | null
+  /** The figures on the desktop, and what each AI has used. */
+  pets?: { prefs: Prefs; usage: Record<'claude' | 'gpt' | 'gemini', Usage | null> } | null
+  threads?: Record<Provider, { continuing: boolean; running: number | null }>
 }
+/** One workflow of this folder in the town: who laid each floor. */
+export type House = { id: string; title: string; t: number; done: boolean; makers: string[] }
 export type RunDetail = { brief: string; reply: string; logTail: string }
 
 /** A tab: one workflow, in whatever folder it runs, or this folder when nothing of it runs. */
@@ -62,13 +78,23 @@ export type TabInfo = {
 export type BridgeApi = {
   state(): Promise<Settings>
   flow(): Promise<FlowPayload>
-  on(event: 'state' | 'flow' | 'tabs' | 'ask', listener: (payload: unknown) => void): () => void
+  on(event: 'state' | 'flow' | 'tabs' | 'ask' | 'notice' | 'roof', listener: (payload: unknown) => void): () => void
   tabs(): Promise<TabInfo[]>
   selectTab(key: string): Promise<{ error?: string }>
   closeTab(key: string): Promise<unknown>
   reopenTab(): Promise<{ error?: string }>
   setWorkflow(workflow: Workflow): Promise<{ error?: string }>
   resetWorkflow(): Promise<unknown>
+  town(): Promise<House[]>
+  usePlan(name: string): Promise<{ error?: string; kept?: string }>
+  savePlan(name: string): Promise<{ error?: string; name?: string }>
+  removePlan(name: string): Promise<{ error?: string }>
+  shape(who: 'claude' | Provider, wish: string): Promise<{ error?: string }>
+  shapeStop(): Promise<unknown>
+  shapeAnswer(take: boolean, t: number): Promise<{ error?: string; kept?: string }>
+  /** Where the building's top is in this window, for whoever works to stand on; null: nowhere. */
+  roof(at: Roof | null, papers: Papers | null): Promise<unknown>
+  petsSet(change: DeskPatch): Promise<unknown>
   answerGate(gate: string, answer: GateAnswer, text?: string, t0?: number): Promise<{ ok?: boolean; taken?: boolean; error?: string }>
   setPaused(paused: boolean): Promise<{ ok?: boolean; error?: string }>
   steer(text: string): Promise<{ ok?: boolean; error?: string; route?: string }>
@@ -83,6 +109,7 @@ export type BridgeApi = {
   codexAccountNext(): Promise<void>
   pin(): Promise<void>
   companionToggle(): Promise<void>
+  companionSet(value: Settings['companion']): Promise<void>
   paneToggle(): Promise<void>
   openFolder(): Promise<void>
   stop(provider: Provider): Promise<void>
@@ -159,6 +186,7 @@ export class Flow {
     })
     this.api.on('flow', payload => this.takeFlow(payload as FlowPayload))
     this.api.on('ask', payload => this.askAgent(payload === 'gemini' ? 'gemini' : 'codex'))
+    this.api.on('notice', payload => this.say(String(payload)))
     this.api.on('tabs', payload => {
       this.tabs = payload as TabInfo[]
       this.changed()
@@ -428,6 +456,11 @@ export class Flow {
     const next = { claude: '@codex ', codex: '@gemini ', gemini: '', you: '' }[this.target()]
     this.input = next + body
     this.changed()
+  }
+
+  /** The next look (Ctrl+T). */
+  nextTheme() {
+    return this.setTheme(THEMES[(THEMES.indexOf(this.settings?.theme ?? 'house') + 1) % THEMES.length]!)
   }
 
   async setTheme(theme: Theme) {

@@ -13,6 +13,7 @@ export const LOST_AFTER_SECONDS = 3 * 60 * 60
 
 type Status = {
   provider?: string
+  chat?: string
   origin?: string
   model?: string
   effort?: string
@@ -34,14 +35,18 @@ export function toJob(id: string, text: string, nowSeconds: number): Job | null 
     return null
   }
   if (typeof status.startedAt !== 'number') return null
+  // seconds, as the scripts write them; a time in milliseconds (a record written by hand) is read as one
+  const seconds = (time: number) => (time > 1e11 ? Math.floor(time / 1000) : time)
+  const startedAt = seconds(status.startedAt)
 
   let state: JobState = status.state === 'done' || status.state === 'failed' ? status.state : 'running'
-  const endedAt = typeof status.endedAt === 'number' ? status.endedAt : null
-  if (state === 'running' && nowSeconds - status.startedAt > LOST_AFTER_SECONDS) state = 'lost'
+  const endedAt = typeof status.endedAt === 'number' ? seconds(status.endedAt) : null
+  if (state === 'running' && nowSeconds - startedAt > LOST_AFTER_SECONDS) state = 'lost'
 
   const isRunning = state === 'running'
   return {
     id,
+    chat: typeof status.chat === 'string' ? status.chat : '',
     provider: status.provider === 'gemini' ? 'gemini' : 'codex',
     origin: status.origin === 'app' ? 'app' : 'claude',
     model: status.model ?? '?',
@@ -51,7 +56,7 @@ export function toJob(id: string, text: string, nowSeconds: number): Job | null 
     workdir: status.workdir ?? '',
     state,
     exit: typeof status.exit === 'number' ? status.exit : null,
-    seconds: Math.max(0, (isRunning || endedAt === null ? nowSeconds : endedAt) - status.startedAt),
+    seconds: Math.max(0, (isRunning || endedAt === null ? nowSeconds : endedAt) - startedAt),
     endedAgo: isRunning || endedAt === null ? null : Math.max(0, nowSeconds - endedAt),
   }
 }
@@ -71,13 +76,18 @@ export function duration(seconds: number): string {
 
 const capital = (word: string) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`
 
-/** The model as a person names it: "gpt-6.2-sol" is "Sol 6.2", "gemini-4-neon" is "Gemini 4 Neon", plain "gemini" (agy's default model) is "Gemini"; others as given. */
+/**
+ * The model as a person names it: "gpt-6.2-sol" is "Sol 6.2", "gemini-4-neon" is "Gemini 4 Neon", plain
+ * "gemini" (agy's default model) is "Gemini", a family alone ("sol": whatever is newest) is "Newest Sol";
+ * others as given.
+ */
 export function modelName(model: string): string {
   const [, version, family] = /^gpt-([\d.]+)-(\w+)$/.exec(model) ?? []
   if (version && family) return `${capital(family)} ${version}`
-  const [, geminiVersion, tier] = /^gemini-([\d.]+)-(\w+)$/.exec(model) ?? []
-  if (geminiVersion && tier) return `Gemini ${geminiVersion} ${capital(tier)}`
+  const [, geminiVersion, tier] = /^gemini-(?:([\d.]+)-)?([a-z]\w*)$/.exec(model) ?? []
+  if (tier) return `Gemini ${geminiVersion ? `${geminiVersion} ` : ''}${capital(tier)}`
   if (model === 'gemini') return 'Gemini'
+  if (/^[a-z]{2,20}$/.test(model)) return `Newest ${model === 'newest' ? 'model' : capital(model)}`
   return model
 }
 

@@ -183,6 +183,10 @@ started="$(flow start "$special" --size large)"
 first="${started#FLOW=}"
 [[ "$started" == FLOW=f* ]] || fail "start output: $started"
 equal "$(cat -- "$BRIDGE_WORKDIR/.bridge/flow-current")" "$first"
+# the live flow stays out of the next commit, unless the owner has rules of their own
+equal "$(tr "\n" " " < "$BRIDGE_WORKDIR/.bridge/.gitignore")" "flow.jsonl flow-* control/ .gitignore "
+printf "mine\n" > "$BRIDGE_WORKDIR/.bridge/.gitignore"; flow check >/dev/null
+equal "$(cat -- "$BRIDGE_WORKDIR/.bridge/.gitignore")" "mine"
 assert_start_record "$first" "$special" large
 flow step build claude running "$special" --summary "$special" --progress /looks/like/a/path \
   --after ask,plan --phase 4 --run runs/job-7
@@ -577,5 +581,53 @@ if make_registry_link 'work with spaces' linked-workflow-dir dir; then
 else
   printf '%s\n' 'SKIP: workflow directory symlinks unavailable'
 fi
+
+# A suggested workflow: checked, completed from the owner's own steps, and only put forward.
+printf '%s' '{"v":1,"sizes":{"medium":[{"kind":"ask","label":"Ask","who":["you"]},{"kind":"build","label":"Make it","who":["claude"]},{"kind":"ship","label":"Look","who":["claude","you"]}]}}' > "$scratch/idea.json"
+flow suggest "$scratch/idea.json" --why "  one   maker,
+no plan " --who gemini > "$output" || fail 'suggest failed'
+equal "$(cat -- "$output")" 'SUGGESTED=yes'
+suggested="$(find "$scratch" -name suggested-workflow.json -not -path '*/.bridge/*' | head -1)"
+[[ -n "$suggested" ]] || fail 'no suggestion was written'
+equal "$(node -e 'const s=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(s.who,"|",s.why,"|",s.workflow.sizes.medium.map(x=>x.label).join(","),"|",Object.keys(s.workflow.sizes).sort().join(","),"|",s.workflow.sizes.large.length>2)' "$suggested")" 'gemini | one maker, no plan | Ask,Make it,Look | large,medium,small | true'
+printf '%s' '{"v":1,"sizes":{"medium":[{"kind":"dance","who":["you"]}]}}' > "$scratch/bad-idea.json"
+if flow suggest "$scratch/bad-idea.json" > "$output" 2>&1; then fail 'a broken suggestion was taken'; fi
+grep -q 'the first ask' "$output" || fail 'a broken suggestion was not explained'
+grep -q '"Make it"' "$suggested" || fail 'a broken suggestion replaced the good one'
+
+# A Codex or Gemini job joins the workflow of its folder, with a shared project there or without.
+joined="$scratch/joined"
+mkdir -- "$joined"
+BRIDGE_WORKDIR="$joined" flow start 'joining' --size medium > /dev/null
+[[ ! -e "$joined/.bridge/project.md" ]] || fail 'this folder should have no shared project'
+join() { # <step> [BRIDGE_FLOW]
+  BRIDGE_WORKDIR="$joined" BRIDGE_STEP="$1" BRIDGE_FLOW="${2-}" WORKDIR="$joined" RUN=/runs/r1 TITLE='a job' SESSION='' \
+    bash -c '. "$1"; bridge_flow_start codex; printf %s "$FLOW_ACTIVE"' "$script" "${script%/*}/project.sh"
+}
+equal "$(join build)" 1
+grep -q '"id":"build".*"title":"a job"' "$joined/.bridge/flow.jsonl" || fail 'the job is no step of the workflow'
+equal "$(join quiet off)" 0
+if grep -q '"id":"quiet"' "$joined/.bridge/flow.jsonl"; then fail 'a job that stays out was written down'; fi
+
+# Codex's own commands, in plain words.
+cat > "$scratch/log.txt" <<'LOG'
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command 'Get-Content -LiteralPath habits.mjs' in C:\work
+ succeeded in 213ms:
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command "@'
+export const one = 1
+'"'@ | Add-Content -LiteralPath habits.mjs
+exec
+bash -lc 'cd app && npm run build' in /home/x
+exec
+bash -lc "rg -n 'streak' src" in /home/x
+LOG
+said="$(node --input-type=module -e '
+import { readFileSync } from "node:fs"; import { pathToFileURL } from "node:url"
+const { say, patched, opens, bare } = await import(pathToFileURL(process.argv[1]))
+const lines = readFileSync(process.argv[2], "utf8").split("\n")
+console.log(lines.map((l, i) => (lines[i - 1] === "exec" ? say(l) : patched(l))).filter(Boolean).join(" | "))' "$(cygpath -am "${script%/*}/say.mjs" 2>/dev/null || printf %s "${script%/*}/say.mjs")" "$(cygpath -am "$scratch/log.txt" 2>/dev/null || printf %s "$scratch/log.txt")")"
+equal "$said" 'Read habits.mjs | Run a script | Write habits.mjs | Run npm run build | Search for streak'
 
 printf '%s\n' 'flow.sh tests passed'

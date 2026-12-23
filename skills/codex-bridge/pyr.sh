@@ -2,8 +2,9 @@
 # Run one Codex job for the codex-bridge skill and print only its final answer.
 # Usage: pyr.sh <workdir> <brief-file> [read-only|workspace-write]
 #
-# Model: CODEX_BRIDGE_MODEL (default gpt-6.2-sol). Effort: the one picked on the
-# card (codexEffort in <plugin>/settings.json), else CODEX_BRIDGE_EFFORT, else high.
+# Model: CODEX_BRIDGE_MODEL, a family (sol, astra: its newest version on the account, see
+# models.sh), "newest", or an exact name; sol when unset. Effort: the one picked on the card
+# (codexEffort in <plugin>/settings.json), else CODEX_BRIDGE_EFFORT, else high.
 # CODEX_BIN picks the codex executable.
 # Account: the one picked in Bridge (<plugin>/status/codex-account), which wins; "auto" there lets
 # CODEX_BRIDGE_ACCOUNT choose for the job (Claude's pick), else its fallback. Without a pick,
@@ -20,7 +21,6 @@ set -u
 WORKDIR="${1:?workdir}"; BRIEF="${2:?brief file}"; SANDBOX="${3:-workspace-write}"
 # skills/codex-bridge/pyr.sh -> the plugin's root, where runs/ and settings.json live.
 PLUGIN_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-MODEL="${CODEX_BRIDGE_MODEL:-gpt-6.2-sol}"
 # The card writes settings.json as one line of JSON, letters only in the values.
 PICKED="$(sed -n 's/.*"codexEffort":"\([a-z]*\)".*/\1/p' "$PLUGIN_ROOT/settings.json" 2>/dev/null | head -1)"
 EFFORT="${PICKED:-${CODEX_BRIDGE_EFFORT:-high}}"
@@ -76,6 +76,20 @@ case "$CX" in
   *) CX="$(command -v "$CX")" ;;
 esac
 
+# "sol" or "astra" becomes that family's newest version on this account.
+MODEL="$(printf %s "${CODEX_BRIDGE_MODEL:-sol}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-80)"; MODEL_NOTE=""
+if command -v node >/dev/null 2>&1; then
+  while IFS='=' read -r key value; do
+    case "$key" in MODEL) MODEL="$value" ;; NOTE) MODEL_NOTE="$value" ;; esac
+  done < <(bash "$(dirname "$0")/models.sh" codex "$MODEL" --account "$ACCOUNT" --home "$ACCOUNT_HOME" --bin "$CX" 2>/dev/null | tr -d '\r')
+elif [[ "$MODEL" =~ ^[a-z]+$ ]]; then
+  # no Node.js: the highest version of the family that Codex's own list offers
+  NEWEST="$("$CX" debug models 2>/dev/null </dev/null | tr -d '\r\n' | sed 's/"slug"/\
+"slug"/g' | grep -E '"visibility": *"list"' | grep -oE "^\"slug\": *\"gpt-[0-9.]+-$MODEL\"" | grep -oE '[0-9][0-9.]*' | sort -V | tail -1)"
+  [ -z "$NEWEST" ] || MODEL="gpt-$NEWEST-$MODEL"
+fi
+case "$MODEL" in *[-.0-9]*) ;; *) echo "could not turn \"$MODEL\" into a model name; install Node.js, or set CODEX_BRIDGE_MODEL to an exact one" >&2; exit 2 ;; esac
+
 RUN="$PLUGIN_ROOT/runs/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$RUN" && cp -- "$BRIEF" "$RUN/brief.md" || { echo "could not set up $RUN" >&2; exit 2; }
 
@@ -86,8 +100,8 @@ TITLE="$(grep -m1 -v '^[[:space:]]*$' "$RUN/brief.md" | tr '\t' ' ' | tr -d '\00
 bridge_brief "$RUN/brief.md" "$RUN/sent.md"
 START=$(date +%s)
 write_status() { # state exit
-  printf '{"provider":"codex","origin":"%s","session":"%s","model":"%s","effort":"%s","account":"%s","title":"%s","workdir":"%s","startedAt":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
-    "$(printf %s "${BRIDGE_ORIGIN:-claude}" | tr -cd "a-z")" "$SESSION" "$(printf %s "$MODEL" | tr -d '\000-\037"\134')" "$(printf %s "$EFFORT" | tr -d '\000-\037"\134')" "$ACCOUNT_LABEL" "$TITLE" \
+  printf '{"provider":"codex","chat":"%s","origin":"%s","session":"%s","model":"%s","effort":"%s","account":"%s","title":"%s","workdir":"%s","startedAt":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
+    "$(printf %s "${CLAUDE_CODE_SESSION_ID:-}" | tr -cd 'A-Za-z0-9_-' | cut -c1-80)" "$(printf %s "${BRIDGE_ORIGIN:-claude}" | tr -cd "a-z")" "$SESSION" "$(printf %s "$MODEL" | tr -d '\000-\037"\134')" "$(printf %s "$EFFORT" | tr -d '\000-\037"\134')" "$ACCOUNT_LABEL" "$TITLE" \
     "$(basename -- "$WORKDIR" | tr -d '\000-\037"\134')" "$START" "$1" "$2" \
     "$([ "$1" = running ] && echo null || date +%s)" > "$RUN/status.json.tmp" && mv -f "$RUN/status.json.tmp" "$RUN/status.json"
 }
@@ -122,6 +136,19 @@ if [ -n "${CODEX_BRIDGE_BASE_URL:-}" ]; then
   BASE_URL="${BASE_URL//$'\t'/\\t}"
   BASE_ARGS=(-c "openai_base_url=\"$BASE_URL\"")
 fi
+# Windows: without a Windows sandbox, Codex cannot enforce read-only or workspace-write, so with
+# approval "never" it rejects every shell command ("blocked by policy"), even a directory listing.
+# The unelevated sandbox (restricted token) needs no admin rights. CODEX_BRIDGE_WINDOWS_SANDBOX
+# overrides it (elevated, unelevated, or "off" to leave it to config.toml).
+case "$(uname -s 2>/dev/null)" in
+  MINGW*|MSYS*|CYGWIN*)
+    WSB="${CODEX_BRIDGE_WINDOWS_SANDBOX:-unelevated}"
+    case "$WSB" in
+      off) ;;
+      elevated|unelevated) BASE_ARGS+=(-c "windows.sandbox=\"$WSB\"") ;;
+      *) echo "CODEX_BRIDGE_WINDOWS_SANDBOX must be elevated, unelevated or off" >&2; exit 2 ;;
+    esac ;;
+esac
 
 bridge_flow_start codex || bridge_flow_paused_exit
 write_status running null
@@ -149,6 +176,7 @@ DONE=1
 bridge_flow_finish "$CODE"
 bridge_log "Codex · $MODEL · $EFFORT · $ACCOUNT_LABEL" "$RUN/result.md" "$CODE"
 
+[ -z "$MODEL_NOTE" ] || echo "note: $MODEL_NOTE"
 echo "model=$MODEL effort=$EFFORT account=$ACCOUNT_LABEL exit=$CODE time=$(( $(date +%s) - START ))s run=$RUN session=$SESSION"
 if [ -s "$RUN/result.md" ]; then
   cat "$RUN/result.md"; echo

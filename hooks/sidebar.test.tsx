@@ -152,7 +152,7 @@ test('the terminal look on white, for Claude Code in its light theme; the drawn 
   await ui.unmount()
 })
 
-test('tabs: one a workflow, the shown one marked, only when there is more than one', async ($, on) => {
+test('tabs: one a workflow, the shown one marked', async ($, on) => {
   const tabs = [
     { flow: 'a', title: 'Firefox port', mark: 'working' as const, active: true },
     { flow: 'b', title: 'a very long workflow title', mark: 'waiting' as const, active: false },
@@ -166,7 +166,8 @@ test('tabs: one a workflow, the shown one marked, only when there is more than o
     expect((await ui.find({ type: 'Button', key: 'tab-b' }))?.props.label).toContain('◇ ')
     await ui.unmount()
   }
-  state = { ...base, tabs: tabs.slice(0, 1) }
+  // nothing but what is shown: no tabs (core/workflows.ts leaves them out)
+  state = { ...base, tabs: undefined }
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Button', key: 'tab-a' })).toBe(undefined)
   await ui.unmount()

@@ -75,6 +75,9 @@ group('console run output', () => {
 
   test('output without a status line is kept whole as the reply', () => {
     expect(parseRunOutput('agy not found.\n').reply).toBe('agy not found.')
+    expect(parseRunOutput('note: hello\nmore').reply).toBe('note: hello\nmore')
+    const noted = parseRunOutput('note: Astra 6.3 is on account "work"\r\nmodel=gpt-6-astra effort=high exit=0 time=7s run=/r session=01a2-b3\nDone.')
+    expect([noted.model, noted.session, noted.exit, noted.reply]).toEqual(['gpt-6-astra', '01a2-b3', 0, 'Astra 6.3 is on account "work"\n\nDone.'])
   })
 })
 

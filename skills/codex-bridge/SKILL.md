@@ -9,7 +9,7 @@ Claude sits on top and spends its tokens on judgment: understanding the request,
 
 ```
 Claude (plan, route, verify, writes the frontend)
-  ├─> Codex CLI (GPT model, default gpt-6.2-sol at high): bounded blocks, diff reviews
+  ├─> Codex CLI (GPT model, by default the newest Sol at high): bounded blocks, diff reviews
   └─> Gemini via Antigravity CLI (optional): second plan, interaction and copy review
 ```
 
@@ -28,7 +28,7 @@ On Windows this needs Git Bash, which Claude Code's Bash tool already uses.
 
 It prints one status line and Codex's final answer, nothing else. The full log is in the run folder it names; read it only when the job failed and the printed tail is not enough. Each run also shows on the Codex card above the message box, where the user can expand it to see the brief and the reply. The first line of the brief is the job's title on that card, so make it a short plain summary.
 
-Model: `CODEX_BRIDGE_MODEL` (default `gpt-6.2-sol`). Effort: the one the user picked on the card wins; else `CODEX_BRIDGE_EFFORT`; else `high`. To choose a model or effort for one job, check "Choosing a model and effort" below first, then set the variables on that one command (`CODEX_BRIDGE_MODEL=gpt-6.2-astra CODEX_BRIDGE_EFFORT=high bash .../pyr.sh ...`) and say in one line what you chose and why. A card pick still wins over your effort. If a job fails with a proxy hint, the user's `~/.codex/config.toml` routes Codex through a local proxy; tell them to set `CODEX_BRIDGE_BASE_URL` to `https://chatgpt.com/backend-api/codex` in the `env` block of `~/.claude/settings.json`, and don't retry on your own. If Codex rejects the model ("not supported"), tell the user and suggest a model their plan has (`codex` lists them), set via the `env` block of `~/.claude/settings.json`.
+Model: `CODEX_BRIDGE_MODEL`, best as a family: `sol` (the default) or `astra` always means that family's newest version on the account the job runs on, so a new release is used the day it appears. An exact name works too; type one only when the user asks for that version. Effort: the one the user picked on the card wins; else `CODEX_BRIDGE_EFFORT`; else `high`. To choose for one job, check "Choosing a model and effort" below first, then set the variables on that one command (`CODEX_BRIDGE_MODEL=astra CODEX_BRIDGE_EFFORT=high bash .../pyr.sh ...`) and say in one line what you chose and why, with the version the status line names (`model=...`). A `note:` line above it says when you did not get what you asked for, for example that a newer version is on another account: tell the user, and don't pass an older version off as the newest. If a job fails with a proxy hint, the user's `~/.codex/config.toml` routes Codex through a local proxy; tell them to set `CODEX_BRIDGE_BASE_URL` to `https://chatgpt.com/backend-api/codex` in the `env` block of `~/.claude/settings.json`, and don't retry on your own. If Codex rejects the model ("not supported"), tell the user and suggest a model their plan has (`models.sh list` shows them), set via the `env` block of `~/.claude/settings.json`.
 
 ### Which account
 
@@ -48,7 +48,7 @@ If the user has Antigravity CLI (`agy`, signed in with their Google account), ru
 bash "<this skill's base directory>/agy.sh" <workdir> <brief-file>
 ```
 
-It prints one status line and Gemini's reply, and the run shows on the same card. Gemini answers in text only: it can read files, but edits and commands are denied in headless mode and the script never bypasses that. Put the diff or the key files into the brief; a long brief is handed over as a file automatically. Use it for two things only: an independent plan, and a review of interaction and copy. Model and effort: `AGY_MODEL` and `AGY_EFFORT` (optional; unset means Antigravity's defaults). If `agy` or `node` is missing, skip Gemini and say so; don't install them unasked. If `agy` is not signed in, tell the user to run `agy` once to sign in, and carry on without Gemini.
+It prints one status line and Gemini's reply, and the run shows on the same card. Gemini answers in text only: it can read files, but edits and commands are denied in headless mode and the script never bypasses that. Put the diff or the key files into the brief; a long brief is handed over as a file automatically. Use it for two things only: an independent plan, and a review of interaction and copy. Model and effort: `AGY_MODEL` (a family, such as `neon`, means its newest version) and `AGY_EFFORT`; unset means Antigravity's defaults. For a plan or a review that matters, ask for `AGY_MODEL=neon AGY_EFFORT=high`. If `agy` or `node` is missing, skip Gemini and say so; don't install them unasked. If `agy` is not signed in, tell the user to run `agy` once to sign in, and carry on without Gemini.
 
 ## The shared project
 
@@ -127,23 +127,32 @@ bash "$F" meter build-c 3 7 files                                    # a count t
 
 ## Choosing a model and effort
 
-A short reference from the Artificial Analysis Intelligence Index against cost per task (late 2026; scores read off their chart, so approximate). Higher score = smarter; cost rises to the right.
+Models change every few weeks, and what you remember about them is old. So before the first handoff of a task, see what there is now:
 
-| Model, effort | Score | Cost | Use for |
+```bash
+bash "<this skill's base directory>/models.sh" list      # add --fresh to ask again now
+```
+
+It asks Codex and Antigravity themselves: one line for each Codex account and one for Gemini, the newest of each family marked `*`. A family or version you don't know is a new one: look it up (Artificial Analysis has scores and cost) before you judge it, and never call a model the best only because it is the newest you remember. For Claude's own agents, name a family too (`opus`, `sonnet`, `haiku`, `fable`): each means its newest version.
+
+What each family is for. Scores are from the Artificial Analysis Intelligence Index (v5, December 2026); `~` marks figures read off a chart for the version before, so the newest is at least that good:
+
+| Family, effort | Score | Cost | Use for |
 |---|---|---|---|
-| GPT-6.2 Sol, low | ~40 | lowest | Trivial, fully specified edits only |
-| GPT-6.2 Sol, medium | ~52 | low | Best value: mechanical edits, data regeneration, simple reviews |
-| GPT-6.2 Sol, high (default) | ~55 | low+ | Ordinary features and tests across a few files |
-| GPT-6.2 Sol, xhigh / max | ~56 / ~57 | mid | Rarely worth it: little gain over high |
-| GPT-6.2 Astra, low | ~46 | mid | Avoid: Sol medium is smarter and cheaper |
-| GPT-6.2 Astra, medium | ~57 | mid | Harder bounded work where Sol high fell short |
-| GPT-6.2 Astra, high / xhigh | ~60 / ~62 | mid-high | Diff reviews of risky changes, tricky logic |
-| GPT-6.2 Astra, max | ~62 | high | Almost no gain over xhigh; skip |
-| Gemini 4 Neon, medium | ~55 | mid | Copy and interaction review |
-| Gemini 4 Neon, high / xhigh | ~60 / ~61 | high | The independent second plan |
-| Gemini 4 Carbon (any) | ~54-60 | mid-high | Avoid: below Neon at similar cost |
+| Sol, low | ~40 | lowest | Trivial, fully specified edits only |
+| Sol, medium | ~52 | low | Best value: mechanical edits, data regeneration, simple reviews |
+| Sol, high (default) | ~55 | low+ | Ordinary features and tests across a few files |
+| Sol, xhigh / max | ~56 / ~57 | mid | Rarely worth it: little gain over high |
+| Astra, low | ~46 | mid | Avoid: Sol medium is smarter and cheaper |
+| Astra, medium | ~57 | mid | Harder bounded work where Sol high fell short |
+| Astra, high / xhigh | ~60 / ~62 | mid-high | Diff reviews of risky changes, tricky logic |
+| Astra, max | 64 (6.3) | high, $6 a task | The hardest questions; Codex's best |
+| Neon, medium | ~55 | mid | Copy and interaction review |
+| Neon, high / xhigh | ~60 / ~61 | high | The independent second plan |
+| Helium, high / xhigh | 50 / 55 (v5.1) | $4 a task at xhigh | Quick looks: fast (about 240 tokens a second), below Neon |
+| Carbon, Hydrogen, Terra, Luna | below these | | Only if the user asks |
 
-Rules of thumb: start at Sol high; drop to Sol medium for mechanical work on a small quota; step up to Astra (not Sol max) when Sol was not good enough; `ultra` is not on the chart, so treat it as max-or-more cost with no measured gain. Claude Fable 5.2 at max scores highest overall (~65) but costs the most; Claude Opus 5.5 at low (~35) scores lowest. Re-check the chart when new models appear.
+Rules of thumb: start at Sol high; drop to Sol medium for mechanical work; step up to Astra (not Sol max) when Sol was not good enough; `ultra` has no measured gain over max. The Claude session itself scores highest (Opus 5.6 and Fable 5.2, both 65 at max), so work that needs the best judgment stays with Claude.
 
 ## What to hand off
 
@@ -176,6 +185,16 @@ Never pass Codex output to the user unchecked.
 - Run the acceptance checks yourself; they are cheap compared to doing the work.
 - For anything that will be published or shipped, also run a review job (`read-only`, brief: "Review the uncommitted diff for bugs...") and judge each finding before acting on it.
 - If the result is wrong, send one corrective brief with the concrete failure. If it fails again, the task was harder than it looked: do it yourself.
+
+## When the user wants a workflow of their own
+
+The user picks, edits and saves workflows in the Bridge app (Workflows). When they ask you for a better one ("make a workflow for my videos"), or their steps clearly don't fit the way they work, write one and suggest it; it is used only after they take it in the app:
+
+```bash
+bash "<this skill's base directory>/flow.sh" suggest <workflow.json> --why "<one plain sentence>" --who claude
+```
+
+The file has the form of `workflow.default.json` in this folder: `sizes` with `small`, `medium` and `large`, each a list of two to nine steps, the first `ask` and the last `ship` (`kind`: ask, plan, merge, decide, build, review or ship; a short `label`; `who`: you, claude, codex, gemini; for a build `codex`: `one` or `all`; for a review `rounds`: 1 or 2; for a decision `gate`: `timed` or `yes`). Start from their present steps (`flow.sh steps <size>`), change only what their need asks for, and keep "you" wherever something is committed, pushed or published.
 
 ## Rules
 

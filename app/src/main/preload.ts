@@ -10,7 +10,7 @@ const call =
   (...args: unknown[]) =>
     ipcRenderer.invoke(channel, ...args)
 
-const EVENTS = new Set(['state', 'lines', 'runs', 'project', 'companion', 'companion-row', 'flow', 'tabs', 'ask'])
+const EVENTS = new Set(['state', 'lines', 'runs', 'project', 'companion', 'companion-row', 'flow', 'tabs', 'ask', 'notice', 'roof'])
 
 contextBridge.exposeInMainWorld('bridge', {
   state: call('state'),
@@ -41,11 +41,21 @@ contextBridge.exposeInMainWorld('bridge', {
   handoff: (mode: 'fill' | 'send', text: string) => ipcRenderer.invoke('handoff', mode, text),
   pin: call('pin'),
   companionToggle: call('companionToggle'),
+  companionSet: (value: string) => ipcRenderer.invoke('companionSet', value),
   paneToggle: call('paneToggle'),
   companionOpen: call('companionOpen'),
   deckNext: call('deckNext'),
   setWorkflow: (workflow: unknown) => ipcRenderer.invoke('setWorkflow', workflow),
   resetWorkflow: call('resetWorkflow'),
+  town: call('town'),
+  usePlan: (name: string) => ipcRenderer.invoke('usePlan', name),
+  savePlan: (name: string) => ipcRenderer.invoke('savePlan', name),
+  removePlan: (name: string) => ipcRenderer.invoke('removePlan', name),
+  shape: (who: string, wish: string) => ipcRenderer.invoke('shape', who, wish),
+  shapeStop: call('shapeStop'),
+  shapeAnswer: (take: boolean, t: number) => ipcRenderer.invoke('shapeAnswer', take, t),
+  roof: (at: unknown, papers: unknown) => ipcRenderer.invoke('roof', at, papers),
+  petsSet: (change: unknown) => ipcRenderer.invoke('petsSet', change),
   tabs: call('tabs'),
   selectTab: (key: string) => ipcRenderer.invoke('selectTab', key),
   closeTab: (key: string) => ipcRenderer.invoke('closeTab', key),

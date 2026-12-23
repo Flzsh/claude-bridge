@@ -3,6 +3,7 @@
 // <plugin>/status/<folder>.json, rewritten as the turn goes; the app reads it.
 
 import type { EngineInterface } from 'claude-code'
+import { claudeUsage } from '../core/usage'
 
 export type ClaudeState = 'thinking' | 'tool' | 'idle'
 
@@ -69,4 +70,14 @@ export async function writeStatus($: EngineInterface, state: ClaudeState, detail
 export async function heartbeat($: EngineInterface, everySeconds = 30) {
   if (Date.now() / 1000 - wroteAt < everySeconds) return
   await writeStatus($, last.state, last.detail, true)
+}
+
+/** What this session has used, each time Claude Code measures it: <plugin>/status/usage.json, for the figures on the desktop. */
+export async function writeUsage($: EngineInterface, measure: Parameters<typeof claudeUsage>[0]) {
+  if (!root || !cwd || !made) return
+  try {
+    await $.fs.write(`${root}/status/usage.json`, JSON.stringify({ ...claudeUsage(measure, Math.round(Date.now() / 1000)), cwd }))
+  } catch {
+    // the figures keep the last reading
+  }
 }

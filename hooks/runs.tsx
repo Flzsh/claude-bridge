@@ -18,7 +18,7 @@ const details = atom({ plugin: 'codex-bridge', key: 'details' } as const, {})
 
 /** $.store key: whether the run list was left open, kept across sessions. */
 const OPEN_KEY = 'isCardOpen'
-const NEWEST_RUNS = 12
+const NEWEST_RUNS = 40
 /** Logs bigger than this are not read for a failed task's tail. */
 const LOG_READ_LIMIT = 1024 * 1024
 
@@ -36,6 +36,10 @@ let isFirstPoll = true
 let lastWritten = ''
 // The newest runs however long ago they ended, for the pane's picture with no workflow.
 let newest: Job[] = []
+// This chat's id: the pane lists and announces the runs this chat started, not another chat's.
+let me = ''
+/** Finished runs' records, which no longer change: read once. */
+const settled = new Map<string, string>()
 
 /** The newest Codex and Gemini runs, newest first, finished ones included at any age. */
 export function recentRuns(count = 3): Job[] {
@@ -54,6 +58,7 @@ export async function readText($: EngineInterface, path: string, limit?: number)
 }
 
 export async function startRuns($: EngineInterface) {
+  me = await $.session.id()
   const home = ((await $.env.get('USERPROFILE')) || (await $.env.get('HOME')) || '').replace(/\\/g, '/').replace(/\/+$/, '')
   folders = [runsDir($.plugin.root), ...(home ? [`${home}/.codex-pyramid/runs`] : [])]
   const wasOpen = (await $.store.get(OPEN_KEY)) === true
@@ -102,8 +107,11 @@ export async function pollRuns($: EngineInterface) {
   named.sort((a, b) => (a.name < b.name ? 1 : a.name > b.name ? -1 : 0))
   const found: Job[] = []
   for (const { name, folder } of named.slice(0, NEWEST_RUNS)) {
-    const job = toJob(name, await readText($, `${folder}/${name}/status.json`), now)
+    const text = settled.get(name) ?? (await readText($, `${folder}/${name}/status.json`))
+    const job = toJob(name, text, now)
     if (!job) continue
+    if (job.state !== 'running') settled.set(name, text)
+    if (job.chat !== me) continue
     folderOf.set(job.id, folder)
     found.push(job)
   }

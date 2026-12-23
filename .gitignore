@@ -4,6 +4,7 @@ runs/
 .DS_Store
 settings.json
 workflow.json
+workflows.json
 .bridge/
 app/node_modules/
 app/dist/
@@ -13,3 +14,4 @@ inbox/
 app-briefs/
 console/
 status/
+app/native/bin/

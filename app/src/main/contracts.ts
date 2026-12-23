@@ -84,6 +84,8 @@ export type RunRequest = {
   workdir: string
   /** Codex only: the model (CODEX_BRIDGE_MODEL). Gemini ignores it. */
   model?: string
+  /** How hard to think about it; the effort the owner picked for that AI still wins. */
+  effort?: string
   /** Codex only: read-only or workspace-write. */
   mode: Mode
   /** The conversation to continue (CODEX_BRIDGE_RESUME / AGY_CONVERSATION), or null. */

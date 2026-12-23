@@ -2,7 +2,7 @@
 // the window's script for the browser, and the static files beside it.
 // `node build.mjs --tests` also bundles test/*.spec.ts into dist-test/ for `node --test`.
 import { build } from 'esbuild'
-import { cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const here = import.meta.dirname
@@ -19,7 +19,7 @@ mkdirSync(dist, { recursive: true })
 
 await build({
   ...common,
-  entryPoints: { main: join(here, 'src/main/main.ts'), preload: join(here, 'src/main/preload.ts') },
+  entryPoints: { main: join(here, 'src/main/main.ts'), preload: join(here, 'src/main/preload.ts'), door: join(here, 'src/pets/door.ts') },
   outdir: dist,
   outExtension: { '.js': '.cjs' },
   platform: 'node',
@@ -29,13 +29,19 @@ await build({
 
 await build({
   ...common,
-  entryPoints: { renderer: join(here, 'src/renderer/app.ts'), companion: join(here, 'src/renderer/companion.ts') },
+  entryPoints: { renderer: join(here, 'src/renderer/app.ts'), companion: join(here, 'src/renderer/companion.ts'), desk: join(here, 'src/pets/desk.ts'), menu: join(here, 'src/pets/menu.ts') },
   outdir: dist,
   platform: 'browser',
   format: 'iife',
 })
 
 for (const file of ['index.html', 'styles.css', 'companion.html', 'companion.css']) cpSync(join(here, 'src/renderer', file), join(dist, file))
+cpSync(join(here, 'src/renderer/house/house.css'), join(dist, 'house.css'))
+cpSync(join(here, 'src/renderer/house/art'), join(dist, 'house'), { recursive: true })
+for (const file of ['desk.html', 'desk.css', 'menu.html', 'menu.css']) cpSync(join(here, 'src/pets', file), join(dist, file))
+// The drawing engine: plain scripts in one scope, joined in their numbered order.
+const engine = join(here, 'src/pets/engine')
+writeFileSync(join(dist, 'engine.js'), readdirSync(engine).filter(name => name.endsWith('.js')).sort().map(name => readFileSync(join(engine, name), 'utf8')).join('\n'))
 // The serif, from the OFL-licensed @fontsource package: nothing is fetched at run time.
 const fonts = join(here, 'node_modules/@fontsource-variable/literata/files')
 mkdirSync(join(dist, 'fonts'), { recursive: true })
