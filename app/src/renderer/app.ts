@@ -6,6 +6,7 @@
 import { CliView } from './flow/cli'
 import { Flow, type BridgeApi, type Theme } from './flow/controller'
 import { DrawnView } from './flow/drawn'
+import { HouseView } from './house/view'
 
 const bridge = (window as unknown as { bridge: BridgeApi }).bridge
 const root = document.getElementById('app') as HTMLElement
@@ -22,13 +23,13 @@ function show(next: Theme) {
   view?.destroy()
   theme = next
   document.documentElement.dataset.theme = next
-  view = next === 'cli' ? new CliView(root, flow) : new DrawnView(root, flow)
+  view = next === 'house' ? new HouseView(root, flow) : next === 'cli' ? new CliView(root, flow) : new DrawnView(root, flow)
 }
 
 let failures = 0
 function loop() {
   try {
-    const want = flow.settings?.theme ?? 'cli'
+    const want = flow.settings?.theme ?? 'house'
     if (want !== theme) show(want)
     view?.render()
     failures = 0
@@ -40,6 +41,6 @@ function loop() {
 }
 
 void flow.start().then(() => {
-  show(flow.settings?.theme ?? 'cli')
+  show(flow.settings?.theme ?? 'house')
   requestAnimationFrame(loop)
 })

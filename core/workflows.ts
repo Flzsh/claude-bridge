@@ -4,7 +4,7 @@
 import type { SidebarTab } from '../types'
 
 /** One workflow as Bridge's registry (<plugin>/status/flows/<id>.json) records it. */
-export type Registered = { flow: string; workdir: string; title: string; state: 'live' | 'done'; gate: boolean; paused: boolean; t: number; t0: number }
+export type Registered = { flow: string; workdir: string; title: string; state: 'live' | 'done'; gate: boolean; paused: boolean; t: number; t0: number; chat: string }
 
 /** A flow's id: letters, digits, dashes, dots and underscores. */
 export const FLOW_ID = /^[\w][\w.-]{0,79}$/
@@ -32,26 +32,28 @@ export function readRecord(text: string): Registered | null {
     paused: record.paused === true,
     t: record.t,
     t0: typeof record.t0 === 'number' ? record.t0 : record.t,
+    chat: typeof record.chat === 'string' ? record.chat : '',
   }
 }
 
 /**
- * The workflow a pane shows and its tabs: the tab picked there, else the one its chat runs, else its
- * folder's newest. There are tabs only when more than one workflow is known.
+ * The workflow a pane shows and its tabs: the tab picked there, else the one its chat runs (the one
+ * its commands named, else the newest it started), else none: never another chat's, which are tabs.
+ * There are tabs when there is anything besides what is shown.
  */
 export function chooseWorkflow(
   records: readonly Registered[],
-  ids: { pick?: string | null; chat?: string | null; folder: string | null },
+  ids: { pick?: string | null; chat?: string | null; me: string },
   now: number,
 ): { flow: string | null; record: Registered | null; tabs: SidebarTab[] | undefined } {
   const live = records.filter(one => (one.state === 'live' ? now - one.t < LIVE_S : now - one.t < DONE_S))
-  const known = (flow: string) => flow === ids.folder || live.some(one => one.flow === flow)
-  const flow = [ids.pick, ids.chat, ids.folder].find((id): id is string => typeof id === 'string' && known(id)) ?? null
+  const own = live.filter(one => ids.me !== '' && one.chat === ids.me).sort((a, b) => b.t0 - a.t0)[0]?.flow
+  const flow = [ids.pick, ids.chat, own].find((id): id is string => typeof id === 'string' && live.some(one => one.flow === id)) ?? null
   const record = flow ? (live.find(one => one.flow === flow) ?? null) : null
   const list = [...live].sort((a, b) => b.t - a.t).slice(0, MAX_TABS)
   if (record && !list.includes(record)) list[list.length - 1] = record
   const tabs =
-    list.length > 1
+    list.length > (record ? 1 : 0)
       ? list
           .sort((a, b) => a.t0 - b.t0)
           .map((one): SidebarTab => ({

@@ -1,0 +1,33 @@
+@font-face { font-family: Literata; src: url(fonts/literata-latin-wght-normal.woff2) format('woff2'); font-weight: 200 900 }
+:root { color-scheme: light; --paper: #fffaf0; --ink: #43342a; --soft: #8a7767; --line: #cdb99f; --claude: #c9602f; --gpt: #7d6cc4; --gemini: #4a5bd4 }
+html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; font: 500 13px/1.35 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--ink); user-select: none; cursor: default }
+#room, #cards { position: fixed; inset: 0; pointer-events: none }
+canvas, .shade { position: absolute; left: 0; top: 0; pointer-events: none; will-change: transform }
+canvas { opacity: 0; transform-origin: 0 0; transition: opacity .45s }
+canvas.on { opacity: 1 }
+canvas.on.give { opacity: .14; transition-duration: .16s }
+.shade.give { visibility: hidden }
+canvas.on.away { opacity: 0; transition-duration: .15s }
+.shade { border-radius: 50%; background: radial-gradient(closest-side, rgba(52, 36, 66, .36), rgba(52, 36, 66, 0)); opacity: 0 }
+.card { --who: var(--claude); position: absolute; left: 0; top: 0; box-sizing: border-box; width: 232px; padding: 11px 14px 12px; background: var(--paper); border: 1.6px solid var(--ink); border-radius: 15px 17px 14px 18px; box-shadow: 0 5px 0 -1px rgba(67, 52, 42, .16), 0 10px 26px rgba(50, 34, 22, .2); opacity: 0; transition: opacity .16s; will-change: transform }
+.card.on { opacity: 1 }
+.card.gpt { --who: var(--gpt) } .card.gemini { --who: var(--gemini) }
+.card::after { content: ''; position: absolute; left: calc(var(--tail, 50%) - 7px); bottom: -8.5px; width: 13px; height: 13px; background: var(--paper); border: solid var(--ink); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg); border-radius: 0 0 3px 0 }
+.card.side::after { display: none }
+.card.flip::after { bottom: auto; top: -8.5px; transform: rotate(225deg) }
+.card h1 { margin: 0; font: 650 15px/1.2 Literata, Georgia, serif; color: var(--who) }
+.card p { margin: 2px 0 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere }
+.card .detail { color: var(--soft); font-size: 12px; -webkit-line-clamp: 1 }
+.meters { display: grid; grid-template-columns: auto 1fr auto; gap: 5px 9px; align-items: center; margin-top: 9px; font-size: 12px }
+.meters b { font-weight: 600 }
+.meters span { color: var(--soft); font-variant-numeric: tabular-nums; text-align: right }
+.bar { height: 7px; border: 1.3px solid var(--ink); border-radius: 5px; background: #fff; overflow: hidden }
+.bar i { display: block; height: 100%; background: var(--who); border-radius: 2px }
+.bar.high i { background: #c33d2e }
+.ask { pointer-events: auto }
+.ask .row { display: flex; gap: 7px; margin-top: 10px }
+button { flex: 1; appearance: none; font: 600 13px/1 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--ink); background: #fff; border: 1.5px solid var(--ink); border-radius: 10px 12px 10px 11px; padding: 8px 6px; white-space: nowrap; cursor: pointer; transition: transform .1s }
+button.yes { background: var(--who); color: #fff }
+button:hover { transform: translateY(-1px) } button:active { transform: translateY(1px) }
+button:focus-visible { outline: 2.5px solid var(--who); outline-offset: 2px }
+@media (prefers-reduced-motion: reduce) { canvas, .card, button { transition: none } }

@@ -6,7 +6,7 @@ import { registerConsole, startConsole } from './console-pane'
 import { loadEfforts } from './efforts'
 import { pollRuns, startRuns } from './runs'
 import { noteChatFlow, openSidebar, pollSidebar, registerSidebar, startSidebar } from './sidebar'
-import { describeTool, heartbeat, statusInit, writeStatus } from './status'
+import { describeTool, heartbeat, statusInit, writeStatus, writeUsage } from './status'
 
 // The shared project's stage in this session's folder (.bridge/project.md).
 const stage = atom({ plugin: 'codex-bridge', key: 'stage' } as const, null)
@@ -159,6 +159,12 @@ export const register: Register = on => {
   })
   on('turn.complete', async ($, e, next) => {
     if ((e as { agentId?: string }).agentId === undefined) void writeStatus($, 'idle')
+    return next(e)
+  })
+
+  // how much of the limits and of the context is used, each time it moves
+  on('session.measure', async ($, e, next) => {
+    void writeUsage($, e)
     return next(e)
   })
 

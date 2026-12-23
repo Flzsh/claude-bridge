@@ -327,7 +327,7 @@ export class DrawnView {
       if (flow.stepsOpen && event.key === 'Escape') { event.preventDefault(); flow.closeSteps(); return }
       const ctrl = event.ctrlKey || event.metaKey
       if (ctrl && event.key.toLowerCase() === 'p') { event.preventDefault(); void flow.togglePause() }
-      else if (ctrl && event.key.toLowerCase() === 't') { event.preventDefault(); void flow.setTheme('cli') }
+      else if (ctrl && event.key.toLowerCase() === 't') { event.preventDefault(); void flow.nextTheme() }
       else if (ctrl && event.key === ',') { event.preventDefault(); flow.setPane('settings') }
       else if (event.key === 'Escape') {
         if (this.input.value) { this.input.value = ''; flow.input = ''; void flow.release() }
@@ -345,7 +345,7 @@ export class DrawnView {
     on(this.tags.task.el, 'click', () => { if (!flow.settings?.workdir) void flow.api.pickFolder() })
     on(this.sendEl, 'click', () => this.send(flow.frame()))
     on(this.toEl, 'click', () => { flow.cycleTarget(); this.input.value = flow.input; this.input.focus() })
-    on(this.tags.theme.el, 'click', () => void flow.setTheme('cli'))
+    on(this.tags.theme.el, 'click', () => void flow.nextTheme())
     on(this.tags.pause.el, 'click', () => void flow.togglePause())
     on(this.flowEl, 'click', event => {
       const target = event.target as HTMLElement
@@ -397,7 +397,7 @@ export class DrawnView {
     const cycle = <T>(list: readonly T[], current: T) => list[(list.indexOf(current) + 1) % list.length] as T
     if (act === 'folder') void flow.api.pickFolder()
     if (act === 'recent' && value) void flow.api.setWorkdir(value)
-    if (act === 'theme') void flow.setTheme(st.theme === 'cli' ? 'drawn' : 'cli')
+    if (act === 'theme') void flow.nextTheme()
     if (act === 'companion') void flow.api.companionToggle()
     if (act === 'pin') void flow.api.pin()
     if (act === 'model') void flow.api.setModel(cycle(st.models, st.codexModel))
@@ -830,7 +830,7 @@ export class DrawnView {
     html += row('Look', st.theme === 'cli' ? 'Terminal' : 'Drawn', 'theme')
     html += row('Companion', st.companion === 'auto' ? 'Shows while work runs' : st.companion === 'always' ? 'Always on' : 'Off', 'companion')
     html += row('On top', st.pinned ? 'Yes' : 'No', 'pin')
-    html += row('Codex model', st.codexModel, 'model')
+    html += row('Codex model', st.modelNames?.[st.codexModel] ?? st.codexModel, 'model')
     html += row('Codex effort', st.efforts.codex ?? 'Default', 'codex-effort')
     html += row('Codex edits', st.mode === 'workspace-write' ? 'May edit files' : 'Read only', 'mode')
     html += row('Codex account', accountWords(st, true), 'codex-account')

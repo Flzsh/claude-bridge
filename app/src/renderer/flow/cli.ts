@@ -122,7 +122,7 @@ export class CliView {
     if (tabKey(event, flow)) return
     if (flow.stepsOpen && event.key === 'Escape') { event.preventDefault(); flow.closeSteps(); return }
     if (ctrl && event.key.toLowerCase() === 'p') { event.preventDefault(); void flow.togglePause(); return }
-    if (ctrl && event.key.toLowerCase() === 't') { event.preventDefault(); void flow.setTheme('drawn'); return }
+    if (ctrl && event.key.toLowerCase() === 't') { event.preventDefault(); void flow.nextTheme(); return }
     if (ctrl && event.key === ',') { event.preventDefault(); flow.setPane('settings'); return }
     if (event.altKey && /^[0-4]$/.test(event.key)) { event.preventDefault(); flow.setPane(WINDOWS[Number(event.key)]!.pane); return }
     if (event.key === 'Tab') { event.preventDefault(); flow.cycleTarget(); this.field.value = flow.input; return }
@@ -691,12 +691,12 @@ export class CliView {
     row('folder', st.workdir ?? 'none', () => void flow.api.pickFolder(), C.claude)
     for (const path of st.recent.filter(p => p !== st.workdir).slice(0, 4)) row('', path, () => void flow.api.setWorkdir(path), C.dim)
     y++
-    row('look', st.theme === 'cli' ? 'terminal' : 'drawn', () => void flow.setTheme(st.theme === 'cli' ? 'drawn' : 'cli'))
+    row('look', st.theme === 'cli' ? 'terminal' : 'drawn', () => void flow.nextTheme())
     if (st.theme === 'cli') row('claude pane', st.pane === 'white' ? 'white' : 'dark', () => void flow.api.paneToggle())
     row('companion', st.companion === 'auto' ? 'shows while work runs' : st.companion === 'always' ? 'always on' : 'off', () => void flow.api.companionToggle())
     row('on top', st.pinned ? 'yes' : 'no', () => void flow.api.pin())
     y++
-    row('codex model', st.codexModel, () => void flow.api.setModel(cycle(st.models, st.codexModel)))
+    row('codex model', st.modelNames?.[st.codexModel] ?? st.codexModel, () => void flow.api.setModel(cycle(st.models, st.codexModel)))
     row('codex effort', st.efforts.codex ?? 'default', () => void flow.api.setEffort('codex', cycle([null, ...st.effortChoices.codex], st.efforts.codex)))
     row('codex edits', st.mode === 'workspace-write' ? 'may edit files' : 'read only', () => void flow.api.setMode(st.mode === 'workspace-write' ? 'read-only' : 'workspace-write'))
     row('codex account', accountWords(st), st.codexAccounts.length > 1 ? () => void flow.api.codexAccountNext() : null)
@@ -790,7 +790,7 @@ export class CliView {
       rx -= 2
     }
     seg(clock(t), C.dim)
-    seg('look: terminal', C.dim, {}, () => void flow.setTheme('drawn'))
+    seg('look: terminal', C.dim, {}, () => void flow.nextTheme())
     // the companion bar, switched where it is seen: always on, while work runs, off
     const mode = flow.settings?.companion
     if (mode) seg(`companion: ${mode === 'always' ? 'on' : mode}`, mode === 'always' ? C.fg : C.dim, {}, () => void flow.api.companionToggle())

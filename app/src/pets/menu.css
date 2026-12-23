@@ -1,0 +1,30 @@
+@font-face { font-family: Literata; src: url(fonts/literata-latin-wght-normal.woff2) format('woff2'); font-weight: 200 900 }
+:root { color-scheme: light; --paper: #fffaf0; --ink: #43342a; --soft: #8a7767; --line: #e2d3bd; --who: #c9602f }
+.gpt { --who: #7d6cc4 } .gemini { --who: #4a5bd4 } .claude { --who: #c9602f }
+html, body { margin: 0; background: transparent; overflow: hidden; font: 500 13px/1.3 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--ink); user-select: none; cursor: default }
+main { box-sizing: border-box; width: 244px; margin: 8px; padding: 12px 13px 9px; background: var(--paper); border: 1.6px solid var(--ink); border-radius: 16px 18px 15px 19px; box-shadow: 0 4px 0 -1px rgba(67, 52, 42, .16), 0 5px 9px rgba(50, 34, 22, .2) }
+.cast { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px }
+.cast button { display: grid; justify-items: center; gap: 3px; padding: 7px 0 6px; background: none; border: 1.5px dashed var(--line); border-radius: 12px 11px 13px 10px; color: var(--soft); font: 650 12.5px/1 Literata, Georgia, serif }
+.cast button svg { width: 26px; height: 26px; opacity: .45 }
+.cast button.out { border: 1.5px solid var(--ink); background: #fff; color: var(--who) }
+.cast button.out svg { opacity: 1 }
+.cast button.me { box-shadow: inset 0 -3px 0 -.5px var(--who) }
+.size { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 9px; margin: 12px 1px 6px }
+.size .small { width: 9px; height: 15px } .size .big { width: 15px; height: 25px }
+.size svg { display: block }
+input[type=range] { appearance: none; width: 100%; height: 22px; margin: 0; background: none; cursor: pointer }
+input[type=range]::-webkit-slider-runnable-track { height: 5px; border-radius: 4px; border: 1.3px solid var(--ink); background: linear-gradient(90deg, var(--who) var(--at, 50%), #fff var(--at, 50%)) }
+input[type=range]::-webkit-slider-thumb { appearance: none; width: 17px; height: 17px; margin-top: -7.5px; border: 1.6px solid var(--ink); border-radius: 50% 48% 52% 50%; background: #fff }
+.row { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 6px 1px; background: none; border: 0; font: inherit; color: inherit; text-align: left }
+.row + .row { border-top: 1px solid var(--line) }
+.sw { position: relative; width: 31px; height: 17px; border: 1.5px solid var(--ink); border-radius: 10px 9px 10px 9px; background: #fff; transition: background .14s }
+.sw::after { content: ''; position: absolute; left: 2px; top: 2px; width: 10px; height: 10px; border: 1.5px solid var(--ink); border-radius: 50%; background: var(--paper); transition: transform .14s }
+.value { padding: 1px 8px 2px; border: 1.5px solid var(--ink); border-radius: 9px 10px 9px 11px; background: #fff; font-size: 12px; font-variant-numeric: tabular-nums }
+.on .sw { background: var(--who) } .on .sw::after { transform: translateX(14px) }
+.acts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 9px }
+.acts button { padding: 7px 4px; background: #fff; border: 1.5px solid var(--ink); border-radius: 10px 12px 10px 11px; font: 600 12.5px/1 inherit; font-family: inherit; color: var(--ink) }
+.acts button.main { background: var(--who); color: #fff }
+button { cursor: pointer }
+button:active { transform: translateY(1px) }
+button:focus-visible, input:focus-visible { outline: 2.5px solid var(--who); outline-offset: 2px; border-radius: 9px }
+@media (prefers-reduced-motion: reduce) { .sw, .sw::after { transition: none } }

@@ -2,7 +2,8 @@
 # Run one Gemini job through Antigravity and print only its final answer.
 # Usage: agy.sh <workdir> <brief-file>
 #
-# AGY_MODEL optionally selects the model. Effort: the one picked on the card
+# AGY_MODEL optionally selects the model: a family (neon, helium: its newest version, see
+# models.sh), "newest", or an exact name. Effort: the one picked on the card
 # (geminiEffort in <plugin>/settings.json), else AGY_EFFORT, else Antigravity's
 # default. AGY_BIN picks the Antigravity executable.
 #
@@ -38,6 +39,15 @@ case "$AGY" in
 esac
 command -v node >/dev/null 2>&1 || { echo "node not found. Install Node.js to parse Antigravity JSON output" >&2; exit 2; }
 
+# "neon" becomes that family's newest version.
+MODEL_NOTE=""
+if [ -n "${AGY_MODEL:-}" ]; then
+  while IFS='=' read -r key value; do
+    case "$key" in MODEL) AGY_MODEL="$value" ;; NOTE) MODEL_NOTE="$value" ;; esac
+  done < <(bash "$(dirname "$0")/models.sh" gemini "$AGY_MODEL" --bin "$AGY" 2>/dev/null | tr -d '\r')
+  MODEL="$AGY_MODEL"
+fi
+
 RUN="$PLUGIN_ROOT/runs/$(date +%Y%m%d-%H%M%S)-$$"
 mkdir -p "$RUN" && cp -- "$BRIEF" "$RUN/brief.md" || { echo "could not set up $RUN" >&2; exit 2; }
 
@@ -48,8 +58,8 @@ TITLE="$(grep -m1 -v '^[[:space:]]*$' "$RUN/brief.md" | tr '\t' ' ' | tr -d '\00
 bridge_brief "$RUN/brief.md" "$RUN/sent.md"
 START=$(date +%s)
 write_status() { # state exit
-  printf '{"provider":"gemini","origin":"%s","session":"%s","model":"%s","effort":"%s","title":"%s","workdir":"%s","startedAt":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
-    "$(printf %s "${BRIDGE_ORIGIN:-claude}" | tr -cd "a-z")" "$SESSION" "$(printf %s "$MODEL" | tr -d '\000-\037"\134')" "$(printf %s "$EFFORT" | tr -d '\000-\037"\134')" "$TITLE" \
+  printf '{"provider":"gemini","chat":"%s","origin":"%s","session":"%s","model":"%s","effort":"%s","title":"%s","workdir":"%s","startedAt":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
+    "$(printf %s "${CLAUDE_CODE_SESSION_ID:-}" | tr -cd 'A-Za-z0-9_-' | cut -c1-80)" "$(printf %s "${BRIDGE_ORIGIN:-claude}" | tr -cd "a-z")" "$SESSION" "$(printf %s "$MODEL" | tr -d '\000-\037"\134')" "$(printf %s "$EFFORT" | tr -d '\000-\037"\134')" "$TITLE" \
     "$(basename -- "$WORKDIR" | tr -d '\000-\037"\134')" "$START" "$1" "$2" \
     "$([ "$1" = running ] && echo null || date +%s)" > "$RUN/status.json.tmp" && mv -f "$RUN/status.json.tmp" "$RUN/status.json"
 }
@@ -115,6 +125,7 @@ DONE=1
 bridge_flow_finish "$CODE"
 bridge_log "Gemini${AGY_MODEL:+ · $AGY_MODEL}${EFFORT:+ · $EFFORT}" "$RUN/result.md" "$CODE"
 
+[ -z "$MODEL_NOTE" ] || echo "note: $MODEL_NOTE"
 echo "model=$MODEL effort=$EFFORT exit=$CODE time=$(( $(date +%s) - START ))s run=$RUN session=$SESSION"
 if [ -s "$RUN/result.md" ]; then
   cat "$RUN/result.md"; echo

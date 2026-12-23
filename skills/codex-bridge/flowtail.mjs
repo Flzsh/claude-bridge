@@ -4,6 +4,7 @@ import { appendFileSync, closeSync, existsSync, openSync, readSync } from 'node:
 import { dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { setTimeout } from 'node:timers/promises'
+import { bare, opens, patched, say } from './say.mjs'
 
 const [logPath, workdir, id] = process.argv.slice(2)
 const flow = process.env.BRIDGE_FLOW_ID || undefined
@@ -16,18 +17,11 @@ const decoder = new StringDecoder('utf8')
 let offset = 0
 let partial = ''
 let nextLine = ''
+// A script of several lines was started: further down it may turn out to write a file.
+let script = 0
 let lastEvent = -Infinity
 
 const clip = (text, length) => [...text].slice(0, length).join('')
-
-function shortCommand(line) {
-  const wrapper = /^(?:"[^"]+"|'[^']+'|\S+)\s+(?:-Command|-[a-z]*c[a-z]*)\s+/i.exec(line)
-  if (!wrapper || !/(?:powershell|pwsh|bash)(?:\.exe)?["']?\s/i.test(wrapper[0])) return clip(line, 60)
-  const wrapped = line.slice(wrapper[0].length).replace(/(.*["']) in (?:[A-Za-z]:[\\/]|[\\/]).*$/, '$1')
-  const quote = wrapped[0]
-  const command = (quote === '"' || quote === "'") && wrapped.endsWith(quote) ? wrapped.slice(1, -1) : wrapped
-  return clip(command, 60)
-}
 
 function queue(mark, text) {
   // A burst is sampled instead of replayed long after the work happened.
@@ -36,12 +30,22 @@ function queue(mark, text) {
 }
 
 function readLine(raw) {
+  if (script > 0) script--
   const line = raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').trim()
   const previous = nextLine
   nextLine = ''
-  if (line === 'exec' || line === 'codex') nextLine = line
-  else if (line && previous === 'exec') queue('●', `Run ${shortCommand(line)}`)
-  else if (line && previous === 'codex') queue('✻', clip(line, 120))
+  if (line === 'exec' || line === 'codex') {
+    nextLine = line
+    script = 0
+  }
+  else if (line && previous === 'exec') {
+    queue('●', say(line))
+    script = opens(bare(line)) ? 400 : 0
+  } else if (script > 0 && patched(line)) {
+    script = 0
+    if (pending.at(-1)?.[1] === 'Run a script') pending.pop()
+    queue('●', patched(line))
+  } else if (line && previous === 'codex') queue('✻', clip(line, 120))
   else if (/^succeeded in\s/.test(line)) queue('⎿', 'ok')
   else {
     const exit = /^exited (\d+) in\s/.exec(line)

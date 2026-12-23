@@ -46,7 +46,9 @@ FLOWTAIL_PID=''
 bridge_flow_start() {
   [ -n "${BRIDGE_STEP:-}" ] || return 0
   FLOW_WORKDIR="${BRIDGE_WORKDIR:-$WORKDIR}"
-  [ "${BRIDGE_FLOW:-}" = on ] || [ -n "$(WORKDIR="$FLOW_WORKDIR" bridge_dir)" ] || return 0
+  # It joins wherever a workflow runs, with a shared project or without one.
+  [ "${BRIDGE_FLOW:-}" != off ] || return 0
+  [ "${BRIDGE_FLOW:-}" = on ] || [ -s "$FLOW_WORKDIR/.bridge/flow-current" ] || [ -n "$(WORKDIR="$FLOW_WORKDIR" bridge_dir)" ] || return 0
   FLOW_SCRIPT="$(dirname "$0")/flow.sh"
   FLOW_LANE="$1"
   FLOW_TITLE="${BRIDGE_STEP_TITLE:-$TITLE}"

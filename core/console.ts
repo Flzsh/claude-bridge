@@ -1,15 +1,13 @@
 import type { ConsoleMode, ConsoleState, ConsoleTab, Entry, LogItem, Provider } from '../types'
+import { DEFAULT_CODEX } from './models'
 import { DEFAULT_WORKFLOW, stagesOf, type Workflow } from './workflow'
 
 export type { ConsoleMode, ConsoleState, ConsoleTab, Entry, LogItem }
 
-/** Codex models offered in the console, best value first (see the skill's model reference). */
-export const CODEX_MODELS = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-sol'] as const
-
 export const NEW_CONSOLE: ConsoleState = {
   tab: 'chat',
   provider: 'codex',
-  codexModel: CODEX_MODELS[0],
+  codexModel: DEFAULT_CODEX,
   mode: 'read-only',
   sessions: { codex: null, gemini: null },
   entries: [],
@@ -43,7 +41,7 @@ export type Command =
 export const HELP = [
   '/codex, /gemini   switch who answers',
   '/new              start a fresh conversation',
-  '/model <name>     Codex model, e.g. /model gpt-6.2-astra',
+  '/model <name>     Codex model, e.g. /model astra (its newest)',
   '/effort <level>   low … ultra, or /effort default',
   '/mode read | write   what Codex may do in this folder',
   '/stop             stop the running prompt',
@@ -116,7 +114,11 @@ export type RunOutput = {
 
 /** pyr.sh / agy.sh output: a status line (`key=value …`), then the reply. */
 export function parseRunOutput(stdout: string): RunOutput {
-  const text = stdout.replace(/\r\n/g, '\n')
+  let text = stdout.replace(/\r\n/g, '\n')
+  // what the script has to say about the model comes first; it belongs with the reply
+  const said = /^(?:note: .*\n)+(?=model=)/.exec(text)?.[0] ?? ''
+  text = text.slice(said.length)
+  const notes = said.split('\n').filter(Boolean).map(line => line.slice(6))
   const cut = text.indexOf('\n')
   const first = cut === -1 ? text : text.slice(0, cut)
   const reply = cut === -1 ? '' : text.slice(cut + 1).trim()
@@ -130,7 +132,7 @@ export function parseRunOutput(stdout: string): RunOutput {
     exit: Number.isNaN(exit) ? null : exit,
     seconds: Number.isNaN(seconds) ? null : seconds,
     session: /^[A-Za-z0-9-]+$/.test(session) ? session : null,
-    reply: first.startsWith('model=') ? reply : text.trim(),
+    reply: [...notes, first.startsWith('model=') ? reply : text.trim()].filter(Boolean).join('\n\n'),
   }
 }
 

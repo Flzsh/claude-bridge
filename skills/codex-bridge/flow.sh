@@ -10,7 +10,7 @@ if [[ -z "$registry" ]]; then
   plugin_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)" || exit
   registry="$plugin_root/status/flows"
 fi
-if [[ "${1:-}" == steps ]]; then
+if [[ "${1:-}" == steps || "${1:-}" == suggest ]]; then
   script_dir="$(cd -L -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -L)" || exit
 fi
 if command -v cygpath >/dev/null 2>&1; then
@@ -21,6 +21,8 @@ if command -v cygpath >/dev/null 2>&1; then
     if [[ -n "$workflow_file" ]]; then
       workflow_file="$(cygpath -am -- "$workflow_file")" || exit
     fi
+    # suggest <workflow.json>: the one argument that is a path
+    if [[ "$1" == suggest && -n "${2:-}" && "$2" != --* ]]; then set -- "$1" "$(cygpath -am -- "$2")" "${@:3}"; fi
   fi
 fi
 
@@ -43,6 +45,8 @@ const controlDirs = flow => flow ? [controlDir(flow), control] : [control];
 const pauseFile = dir => path.join(dir, "pause.json");
 const gateFile = (dir, id) => path.join(dir, `gate-${id}.json`);
 const now = () => Date.now() / 1000;
+// The Claude Code chat this command runs in: the pane beside a chat shows that chat its own workflow.
+const chat = (process.env.CLAUDE_CODE_SESSION_ID ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80) || null;
 const lanes = ["you", "claude", "gemini", "codex"];
 const states = ["running", "done", "failed", "waiting"];
 const answers = ["approve", "decline", "steer"];
@@ -178,6 +182,34 @@ function showWorkflow() {
   console.log(steps.map(describeStep).join("\n"));
 }
 
+// A change to the owner’s steps, for the owner to take or leave in Bridge. Nothing changes until they take it.
+function suggestWorkflow() {
+  requireArgs(1, "suggest <workflow.json> [--why <one sentence>] [--who <claude|codex|gemini>]", true);
+  const [file, ...rest] = args;
+  const opts = options(rest, ["--why", "--who"]);
+  const raw = readWorkflow(file);
+  const given = raw?.workflow ?? raw;
+  const sizes = {};
+  for (const size of ["small", "medium", "large"]) if (given?.sizes?.[size] !== undefined) {
+    try { sizes[size] = workflowSteps({ v: 1, sizes: given.sizes }, size); }
+    catch { throw new Error(`${size} is not a workflow: 2 to 9 steps, the first ask (you), the last ship (claude, you), each {"kind": "plan|merge|decide|build|review", "label": "up to 24 letters", "who": ["claude"]}; a build with codex says "codex": "one" or "all", a review "rounds": 1 or 2, a decide (you) "gate": "timed" or "yes"`); }
+  }
+  if (!Object.keys(sizes).length) throw new Error("the file holds no steps: {\"v\": 1, \"sizes\": {\"medium\": [...]}}");
+  const own = workflowFile || path.join(scriptDir, "..", "..", "workflow.json");
+  for (const size of ["small", "medium", "large"]) if (!sizes[size]) {
+    try { sizes[size] = workflowSteps(readWorkflow(own), size); }
+    catch { sizes[size] = workflowSteps(readWorkflow(path.join(scriptDir, "workflow.default.json")), size); }
+  }
+  const target = path.join(path.dirname(registry), "suggested-workflow.json");
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  refuseLink(target);
+  const temp = `${target}.${randomBytes(6).toString("hex")}`;
+  const why = (opts["--why"] ?? raw?.why ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
+  fs.writeFileSync(temp, JSON.stringify({ who: choose(opts["--who"] ?? "claude", ["claude", "codex", "gemini"], "who"), why, t: now(), workflow: { v: 1, sizes } }), { flag: "wx" });
+  fs.renameSync(temp, target);
+  console.log("SUGGESTED=yes");
+}
+
 function parseEvent() {
   switch (command) {
     case "start": {
@@ -241,7 +273,7 @@ function parseEvent() {
       return { answer, gate: gate === undefined && !answers.includes(answer) ? undefined : safeId(gate), text: opts["--text"] };
     }
     default:
-      throw new UsageError("usage: flow.sh <steps|start|end|step|say|meter|steer|check|gate|wait|answer> [args]");
+      throw new UsageError("usage: flow.sh <steps|suggest|start|end|step|say|meter|steer|check|gate|wait|answer> [args]");
   }
 }
 
@@ -329,7 +361,7 @@ function updateRegistry(flow, entry) {
     const start = previous ? undefined : events.find(event => event.kind === "flow" && event.state === undefined);
     const record = previous ?? {
       v: 1, flow, workdir, title: start?.title ?? null, size: ["small", "medium", "large"].includes(start?.size) ? start.size : null,
-      t0: start?.t ?? null, t: entry.t, state: "live", gate: null, paused: false,
+      t0: start?.t ?? null, t: entry.t, state: "live", gate: null, paused: false, chat,
     };
     // Replay from the first matching timestamp because concurrent events can share it.
     const from = Math.max(0, events.findIndex(event => event.t === previous?.t));
@@ -443,11 +475,16 @@ async function check(flow, takeSteers = true) {
     prepareControl(dir);
     refuseLink(file);
     refuseLink(taken);
-    try { fs.renameSync(file, taken); }
+    // Making the file is the claim: of two checks at once one makes it. (A rename is none on
+    // Windows: both can hold the file open and both succeed.)
+    let isMine = true;
+    try { fs.writeFileSync(taken, JSON.stringify(steer), { flag: "wx" }); }
     catch (error) {
-      if (error.code === "ENOENT") continue; // Another check won the rename.
-      throw error;
+      if (error.code !== "EEXIST") throw error;
+      isMine = false;
     }
+    fs.rmSync(file, { force: true });
+    if (!isMine) continue;
     if (step) append(flow, { id: step, log: ["✓", "steer received"] });
     console.log(`STEER=${steer.text}`);
   }
@@ -589,10 +626,17 @@ async function waitForGate(flow, gate) {
   }
 }
 
+// What the agents searched for and ran is for this computer: out of the next commit, unless the owner has rules of their own.
+function keepPrivate() {
+  try { fs.writeFileSync(path.join(bridge, ".gitignore"), "flow.jsonl\nflow-*\ncontrol/\n.gitignore\n", { flag: "wx" }); } catch {}
+}
+
 async function main() {
   if (command === "steps") return showWorkflow();
+  if (command === "suggest") return suggestWorkflow();
   const event = parseEvent();
   prepareControl(control);
+  keepPrivate();
   if (command === "start") return start(event);
 
   // set but empty: no flow (a run that started before any flow stays out of later ones); unset: the current flow

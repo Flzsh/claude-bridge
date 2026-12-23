@@ -2,6 +2,7 @@
 // conversations, and the IPC the window uses. Files and processes are only
 // touched here; the window reaches them through preload.ts.
 
+import { spawn } from 'node:child_process'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, screen, shell } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
@@ -10,8 +11,12 @@ import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
 import type { Job, Provider } from '../../../types'
-import { CODEX_MODELS, shortTitle, SIZES, type Size, STAGES } from '../../../core/console'
+import { choiceName, codexChoices, DEFAULT_CODEX, fromTyped, type Models, parseModels } from '../../../core/models'
+import { shortTitle, SIZES, type Size, STAGES } from '../../../core/console'
+import { castOf } from '../../../core/cast'
 import { fold } from '../../../core/flow'
+import { isDark, skyAt } from '../../../core/sky'
+import type { DeskPatch, Papers, Roof } from '../pets/share'
 import { DEFAULT_WORKFLOW, normalizeWorkflow, parseWorkflow, type Workflow as Steps } from '../../../core/workflow'
 import { EFFORTS, providerName } from '../../../core/jobs'
 import { buildIfStale } from '../../stale.cjs'
@@ -19,6 +24,8 @@ import { findBash } from './bash'
 import { answerGate, flowPayload, isLive, queuePause, safeId, setPaused, steerClaude, steerStep, type FlowPayload } from './flow'
 import type { Mode, Paths, RunHandle, RunResult, Threads } from './contracts'
 import { pluginPaths } from './paths'
+import { Pets } from './pets'
+import { Plans, type PlansState } from './plans'
 import { deckOrder, readRegistry, sweepRegistry, tabOrder, type Workflow } from './registry'
 import { startRun } from './runner'
 import {
@@ -64,6 +71,10 @@ export type Line =
 /** A Line before it has an id; Omit spread over each kind of line. */
 type NewLine = Line extends infer One ? (One extends Line ? Omit<One, 'id'> : never) : never
 
+type Theme = 'house' | 'cli' | 'drawn'
+/** The terminal look is dark; the other two are paper. */
+const isTheme = (value: unknown): value is Theme => value === 'house' || value === 'cli' || value === 'drawn'
+
 type Config = {
   workdir: string | null
   recent: string[]
@@ -74,15 +85,19 @@ type Config = {
   lines: Record<string, Record<Provider, Line[]>>
   codexModel: string
   mode: Mode
-  /** The companion bar: always on (the default; it stays when the window closes), shown while
-   * anything runs ('auto'), or never ('off'). */
+  /** The companion bar: off (the default: the three on the desktop say the same), always on (it stays
+   * when the window closes), or shown while anything runs ('auto'). */
   companion: 'auto' | 'always' | 'off'
   /** Where the companion bar was left (its window's top-left), or null for the default corner. */
   companionAt: { x: number; y: number } | null
-  /** The look: a terminal program, or drawn by hand. */
-  theme: 'cli' | 'drawn'
+  /** The look: the building, a terminal program, or drawn by hand. */
+  theme: Theme
+  /** Which looks there were when this was saved: the building came with 2 and is shown once to everyone. */
+  looks: number
   /** The flow shown, or null for the newest. */
   shownFlow: string | null
+  /** The figures on the desktop (pets/share.ts); null: as they come. */
+  pets: unknown
 }
 
 const DEFAULT_CONFIG: Config = {
@@ -91,12 +106,14 @@ const DEFAULT_CONFIG: Config = {
   pinned: false,
   sessions: {},
   lines: {},
-  codexModel: 'gpt-6.2-sol',
+  codexModel: DEFAULT_CODEX,
   mode: 'read-only',
-  companion: 'always',
+  companion: 'off',
   companionAt: null,
-  theme: 'cli',
+  theme: 'house',
+  looks: 2,
   shownFlow: null,
+  pets: null,
 }
 
 let config: Config = { ...DEFAULT_CONFIG }
@@ -123,8 +140,15 @@ const configFile = () => join(app.getPath('userData'), 'bridge.json')
 
 async function loadConfig() {
   try {
-    config = { ...DEFAULT_CONFIG, ...(JSON.parse(await readFile(configFile(), 'utf8')) as Partial<Config>) }
-    if (!['auto', 'always', 'off'].includes(config.companion)) config.companion = 'always'
+    config = { ...DEFAULT_CONFIG, looks: 1, ...(JSON.parse(await readFile(configFile(), 'utf8')) as Partial<Config>) }
+    if (!isTheme(config.theme) || config.looks < 2) config.theme = 'house'
+    if (config.looks < 2) {
+      // the names were typed by hand then; the three at the bottom of the screen say what the bar said
+      config.codexModel = fromTyped(config.codexModel)
+      config.companion = 'off'
+    }
+    config.looks = 2
+    if (!['auto', 'always', 'off'].includes(config.companion)) config.companion = 'off'
   } catch {
     config = { ...DEFAULT_CONFIG }
   }
@@ -205,30 +229,57 @@ function rememberSessions(dir: string | null) {
   saveConfig()
 }
 
+/** What each account can run, as skills/codex-bridge/models.mjs last read it. */
+let models: Models = parseModels(null)
+let modelsAsked = 0
+const MODELS_FILE = join(PLUGIN_ROOT, 'status', 'models.json')
+
+/** Reads the lists again when they are older than six hours (at most one try in half an hour). */
+async function freshModels() {
+  models = parseModels(await readFile(MODELS_FILE, 'utf8').catch(() => null))
+  const now = Date.now()
+  if (now - models.at < 6 * 3600_000 || now - modelsAsked < 1800_000) return
+  modelsAsked = now
+  const child = spawn(process.execPath, [join(PLUGIN_ROOT, 'skills', 'codex-bridge', 'models.mjs'), 'list'], { windowsHide: true, stdio: 'ignore', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } })
+  child.on('error', () => undefined)
+  child.on('close', () => {
+    void (async () => {
+      models = parseModels(await readFile(MODELS_FILE, 'utf8').catch(() => null))
+      send('state', await snapshot())
+    })()
+  })
+}
+
 async function snapshot() {
   // The efforts are read first; everything about the folder is taken together after,
   // with no wait in between, so a label and a transcript always belong to one folder.
   const efforts = await readEfforts(paths)
+  const pick = await readCodexPick()
+  const account = pick.name === 'auto' ? null : pick.name
+  const choices = codexChoices(models, account, config.codexModel)
   return {
     workdir: config.workdir,
     recent: config.recent,
     pinned: config.pinned,
     codexModel: config.codexModel,
     codexAccounts: await readCodexAccounts(),
-    codexAccount: await readCodexAccount(),
-    codexFallback: (await readCodexPick()).fallback,
+    codexAccount: pick.name,
+    codexFallback: pick.fallback,
     mode: config.mode,
     efforts,
     companion: config.companion,
     theme: config.theme,
     pane: paneGround,
-    models: [...CODEX_MODELS],
+    models: choices,
+    modelNames: Object.fromEntries(choices.map(one => [one, choiceName(models, account, one)])),
     effortChoices: { codex: [...EFFORTS.codex], gemini: [...EFFORTS.gemini] },
     bashError,
     delivery,
     claudeHere,
     claudeBusy,
     workflow,
+    ...plans.state(),
+    pets: pets ? { prefs: pets.settings, usage: pets.counts } : null,
     threads: {
       codex: { continuing: Boolean(threads.codex.session), running: running.get('codex')?.startedAt ?? null },
       gemini: { continuing: Boolean(threads.gemini.session), running: running.get('gemini')?.startedAt ?? null },
@@ -292,6 +343,7 @@ async function tidyInbox() {
 }
 
 async function sweep() {
+  void freshModels()
   void tidyInbox()
   try {
     const runs = await listRuns(paths, now(), 40)
@@ -328,11 +380,14 @@ async function sweep() {
   // the pane's ground, switched in the Claude Code pane
   if (await readPaneGround()) send('state', await snapshot())
   // the owner's steps, edited here or by hand
-  if (await readWorkflowFile().catch(() => false)) {
+  const steps = await readWorkflowFile().catch(() => false)
+  if ((await plans.read().catch(() => false)) || steps) {
     send('state', await snapshot())
     lastCompanion = ''
   }
   latestClaude = await readClaudeStatus(config.workdir)
+  await followForPets().catch(() => undefined)
+  pets?.look()
   await checkDelivery()
   const here = latestClaude?.here === true
   // this folder's Claude at work: the window shows it working between steps
@@ -370,6 +425,31 @@ async function readWorkflowFile(): Promise<boolean> {
 }
 
 let workflowWrites: Promise<unknown> = Promise.resolve()
+
+/** The workflows by name, and the AI that shapes one. */
+const plans = new Plans({
+  root: PLUGIN_ROOT,
+  current: () => workflow,
+  put: async next => {
+    await saveWorkflowFile(next)
+    lastCompanion = ''
+  },
+  run: (who, prompt) => {
+    if (!bash) return { error: bashError || 'No bash found' }
+    return startRun(
+      { provider: who, prompt, workdir: config.workdir ?? PLUGIN_ROOT, model: config.codexModel, effort: 'medium', mode: 'read-only', session: null, env: { BRIDGE_PROJECT: 'off', BRIDGE_FLOW: 'off', BRIDGE_ORIGIN: 'app' } },
+      { paths, bash },
+    )
+  },
+  tellClaude: async prompt => {
+    if (!config.workdir) return { error: 'Pick a folder first' }
+    if (!claudeHere) return { error: 'Open Claude Code in this folder first' }
+    await track('claude-start', await writeHandoff(paths, { cwd: config.workdir, mode: 'send', text: prompt }))
+    return {}
+  },
+  changed: () => void snapshot().then(state => send('state', state)),
+})
+plans.failed = why => send('notice', why)
 
 /** Saves the owner's steps, checked against the rules, in one move (never through a link); one
  * save at a time, each to a fresh temp file made only if nothing is there. */
@@ -640,11 +720,14 @@ async function writeLook(reread = true) {
   try {
     if (reread) await readPaneGround()
     await mkdir(join(PLUGIN_ROOT, 'status'), { recursive: true })
-    await writeFile(join(PLUGIN_ROOT, 'status', 'look.json'), JSON.stringify({ theme: config.theme, pane: paneGround }))
+    await writeFile(join(PLUGIN_ROOT, 'status', 'look.json'), JSON.stringify({ theme: sideLook(), pane: paneGround }))
   } catch {
     // the pane keeps its last look
   }
 }
+
+/** The companion bar and the Claude Code pane have two looks: with the building, they are drawn. */
+const sideLook = () => (config.theme === 'cli' ? 'cli' : 'drawn')
 
 function applyTheme() {
   // the companion's shape follows the look: a square tile, or a pill
@@ -654,7 +737,7 @@ function applyTheme() {
   const dark = config.theme === 'cli'
   window.setBackgroundColor(dark ? '#151413' : '#FAF9F5')
   try {
-    window.setTitleBarOverlay({ color: dark ? '#1f1d1a' : '#FAF9F5', symbolColor: dark ? '#8b857a' : '#5E5A54', height: 34 })
+    window.setTitleBarOverlay(titleColours())
   } catch {
     // Not every platform has an overlay to recolour.
   }
@@ -835,6 +918,8 @@ function text(value: unknown, limit = 200_000): string {
   return value.slice(0, limit)
 }
 
+const townKnown = new Map<string, { id: string; title: string; t: number; done: boolean; makers: string[] }>()
+
 function wireIpc() {
   handle('state', () => snapshot())
   handle('flow', () => latestFlow)
@@ -863,7 +948,7 @@ function wireIpc() {
   handle('setPaused', pauseCall, true)
   handle('steer', async (body: unknown) => steer(text(body, 20_000)))
   handle('setTheme', async (theme: unknown) => {
-    config.theme = theme === 'drawn' ? 'drawn' : 'cli'
+    config.theme = isTheme(theme) ? theme : 'house'
     saveConfig()
     applyTheme()
     lastCompanion = ''
@@ -881,6 +966,46 @@ function wireIpc() {
     lastCompanion = ''
     void updateCompanion()
     return {}
+  })
+  const plansHere = (): PlansState => plans.state()
+  handle('plans', plansHere)
+  // the town: every workflow of this folder as the floors it got
+  handle('town', async () => {
+    const dir = config.workdir
+    if (!dir) return []
+    const out: { id: string; title: string; t: number; done: boolean; makers: string[] }[] = []
+    for (const info of latestFlow.flows.slice(-24)) {
+      const known = townKnown.get(`${dir}|${info.id}`)
+      if (known) {
+        out.push(known)
+        continue
+      }
+      const payload = await flowPayload(dir, info.id).catch(() => null)
+      if (!payload) continue
+      const over = info.state === 'done'
+      const floors = castOf({ steps: fold(payload.events, Date.now() / 1000), over, paused: false, claude: null, runs: [], now: Date.now() / 1000 }).floors
+      const one = { id: info.id, title: info.title, t: info.t, done: over, makers: floors.map(floor => floor.who) }
+      if (over) townKnown.set(`${dir}|${info.id}`, one)
+      out.push(one)
+    }
+    return out
+  })
+  handle('usePlan', (name: unknown) => plans.use(name))
+  handle('savePlan', (name: unknown) => plans.save(name))
+  handle('removePlan', (name: unknown) => plans.remove(name))
+  handle('shape', (who: unknown, wish: unknown) => plans.shape(who, wish))
+  handle('shapeStop', () => plans.stop())
+  handle('shapeAnswer', (take: unknown, t: unknown) => plans.answer(take, t))
+  handle('roof', (at: unknown, papers: unknown) => {
+    papersAt = Array.isArray(papers) ? (papers.filter(one => Array.isArray(one) && one.length === 4 && one.every(Number.isFinite)).slice(0, 6) as Papers) : null
+    const spot = at as Roof | null
+    roofAt = spot && [spot.x, spot.y, spot.scale, spot.rise].every(one => typeof one === 'number' && Number.isFinite(one)) && spot.scale > 0.1 && spot.scale < 1.2
+      ? { x: spot.x, y: spot.y, scale: spot.scale, rise: spot.rise, flow: String(spot.flow), hidden: spot.hidden === true }
+      : null
+    placeRoof()
+  })
+  handle('petsSet', (change: unknown) => {
+    if (change && typeof change === 'object') pets?.patch(change as DeskPatch)
   })
   handle('resetWorkflow', async () => {
     if ((await lstat(WORKFLOW_FILE).catch(() => null))?.isSymbolicLink()) return { error: 'workflow.json is a link; Bridge leaves it alone' }
@@ -973,7 +1098,7 @@ function wireIpc() {
     return efforts
   })
   handle('setModel', async (model: unknown) => {
-    if (typeof model !== 'string' || !(CODEX_MODELS as readonly string[]).includes(model)) throw new Error('Unknown model')
+    if (typeof model !== 'string' || !(await snapshot()).models.includes(model)) throw new Error('Unknown model')
     config.codexModel = model
     saveConfig()
     send('state', await snapshot())
@@ -1051,6 +1176,10 @@ function wireIpc() {
     paneGround = paneGround === 'white' ? 'dark' : 'white'
     await writeLook(false)
     send('state', await snapshot())
+  })
+  handle('companionSet', async (value: unknown) => {
+    if (value !== 'always' && value !== 'auto' && value !== 'off') throw new Error('Unknown setting')
+    await setCompanion(value)
   })
   handle('companionToggle', async () => {
     // round the three: always on, shows while work runs, off
@@ -1226,7 +1355,7 @@ async function setCompanion(mode: Config['companion']) {
   // Turned on while nothing runs: show it for a few seconds so you see where it is.
   previewUntil = mode === 'auto' ? Date.now() + 5000 : 0
   // no longer always on with the window closed: the window comes back, so Bridge is never left unseen
-  if (mode !== 'always' && !window) openMain()
+  if (mode !== 'always' && !window && !pets?.out) openMain()
   await updateCompanion()
   send('state', await snapshot())
 }
@@ -1318,13 +1447,111 @@ function companionState() {
   const elsewhere = deckOrder(registry, null).some(w => w.gate !== null || now - w.t < 120)
   return {
     busy: flowBusy || gate || runs.length > 0 || claudeBusy || elsewhere,
-    theme: config.theme,
+    theme: sideLook(),
     flow: shown,
     runs,
     claude,
     deck: deckInfo(),
     workflow,
   }
+}
+
+// ------------------------------------------------------ the figures on the desktop
+
+let pets: Pets | null = null
+/** The workflow they play: it changes only when the one they are at is over or quiet, or another waits for you. */
+let petsFlow: { workdir: string | null; payload: FlowPayload } | null = null
+const PETS_STAY = 180
+
+async function followForPets() {
+  const top = companionFlow.workdir === null && config.workdir !== null ? { workdir: config.workdir, payload: liveFlow } : companionFlow
+  const mine = petsFlow?.payload.flow?.id
+  if (mine && mine !== top.payload.flow?.id && petsFlow?.workdir) {
+    const at = Date.now() / 1000
+    const still = registry.find(w => w.flow === mine)
+    const waits = registry.some(w => w.gate !== null && w.flow === top.payload.flow?.id)
+    if (still && still.state === 'live' && at - still.t < PETS_STAY && !waits) {
+      petsFlow = { workdir: petsFlow.workdir, payload: await flowPayload(petsFlow.workdir, mine) }
+      return
+    }
+  }
+  petsFlow = top
+}
+
+function petsScene() {
+  const at = Date.now() / 1000
+  const flow = petsFlow?.payload ?? liveFlow
+  const steps = fold(flow.events, at)
+  const over = flow.flow?.state === 'done'
+  return {
+    flow: flow.flow?.id ?? '',
+    scene: { steps, flow: flow.flow?.id ?? '', place: petsFlow?.workdir ?? '', over, paused: flow.paused, claude: latestClaude, runs: latestRuns, now: at },
+  }
+}
+
+function startPets() {
+  pets = new Pets({
+    appDir: APP_DIR,
+    distDir: __dirname,
+    icon: ICON,
+    statusDir: join(PLUGIN_ROOT, 'status'),
+    runsDir: paths.runsDir,
+    prefs: () => config.pets,
+    save: prefs => {
+      config.pets = prefs
+      saveConfig()
+    },
+    scene: petsScene,
+    answer: async (flow, gate, answer) => {
+      const target = petsFlow
+      if (!target?.workdir) return { error: 'no folder' }
+      // another workflow may have come to the front since the question was drawn
+      if ((target.payload.flow?.id || target.workdir) !== flow) return { error: 'that review is not the one in front now' }
+      const step = openGate(safeId(gate), undefined, target.payload.events)
+      if (!step) return { error: 'that review is already closed' }
+      const result = await answerGate(target.workdir, target.payload.flow?.id ?? null, step.id, answer)
+      await sweep()
+      return result
+    },
+    openMain: () => openMain(),
+    changed: () => void snapshot().then(state => send('state', state)),
+    onRoof: how => send('roof', how),
+  })
+  pets.start()
+}
+
+// The building in the window is a place to stand: whoever works steps onto its roof while the window
+// is looked at, and goes home a moment after it is not.
+let roofAt: Roof | null = null
+/** Null: a look that doesn't say; then its whole window counts. */
+let papersAt: Papers | null = null
+let roofUp = false
+let roofOff: NodeJS.Timeout | null = null
+function placeRoof() {
+  const used = window !== null && window.isVisible() && !window.isMinimized() && window.isFocused()
+  const from = used ? window!.getContentBounds() : null
+  pets?.papers(from ? (papersAt ?? [[0, 0, from.width, from.height]]).map(([l, t, r, b]) => [from.x + l, from.y + t, from.x + r, from.y + b]) : [])
+  const there = window !== null && window.isVisible() && !window.isMinimized() && roofAt !== null
+  const looked = there && (window!.isFocused() || config.pinned || Boolean(pets?.choosing))
+  if (looked) {
+    if (roofOff) clearTimeout(roofOff)
+    roofOff = null
+  }
+  if (looked || (there && roofUp)) {
+    const at = window!.getContentBounds()
+    pets?.roof({ ...roofAt!, x: at.x + roofAt!.x, y: at.y + roofAt!.y })
+    roofUp = true
+    if (!looked) roofOff ??= setTimeout(() => {
+      roofOff = null
+      roofUp = false
+      pets?.roof(null)
+    }, 1500)
+    return
+  }
+  if (roofOff) clearTimeout(roofOff)
+  roofOff = null
+  roofUp = false
+  pets?.roof(null)
 }
 
 /** Above other windows. A see-through window asked for the 'floating' level never gets it on
@@ -1382,6 +1609,13 @@ function workdirFromArgs(argv: string[]): string | null {
   return path && isFolder(path) ? resolve(path) : null
 }
 
+/** The three window buttons, in the look's own colours. */
+function titleColours() {
+  if (config.theme === 'cli') return { color: '#1f1d1a', symbolColor: '#8b857a', height: 34 }
+  if (config.theme === 'house') return { color: '#00000000', symbolColor: isDark(skyAt(new Date().getHours())) ? '#fff4e2' : '#4a382a', height: 44 }
+  return { color: '#FAF9F5', symbolColor: '#5E5A54', height: 34 }
+}
+
 function createWindow() {
   window = new BrowserWindow({
     icon: ICON,
@@ -1393,7 +1627,7 @@ function createWindow() {
     backgroundColor: config.theme === 'cli' ? '#151413' : '#FAF9F5',
     show: false,
     titleBarStyle: 'hidden',
-    titleBarOverlay: config.theme === 'cli' ? { color: '#1f1d1a', symbolColor: '#8b857a', height: 34 } : { color: '#FAF9F5', symbolColor: '#5E5A54', height: 34 },
+    titleBarOverlay: titleColours(),
     alwaysOnTop: config.pinned,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
@@ -1417,11 +1651,14 @@ function createWindow() {
     pendingAsk = null
   })
   void window.loadFile(join(__dirname, 'index.html'))
+  for (const name of ['focus', 'blur', 'move', 'resize', 'minimize', 'restore', 'show', 'hide'] as const) window.on(name as 'focus', placeRoof)
   window.on('closed', () => {
     window = null
+    roofAt = papersAt = null
+    placeRoof()
     // with the companion always on, Bridge stays: the bar keeps following the work, and a click on
     // it (or Bridge in the Start menu) opens the window again; a right click quits
-    if (SHOT_DIR || config.companion !== 'always' || !companion) app.quit()
+    if (SHOT_DIR || (!pets?.out && (config.companion !== 'always' || !companion))) app.quit()
     else void updateCompanion()
   })
 }
@@ -1585,6 +1822,7 @@ if (!app.requestSingleInstanceLock()) {
     await setWorkdir(fromArgs ?? config.workdir)
     createWindow()
     createCompanion()
+    if (!SHOT_DIR) startPets()
     ensureStartMenu()
     sweepTimer = setInterval(() => void sweep(), SWEEP_MS)
     if (SHOT_DIR) window?.once('ready-to-show', () => void shoot())
@@ -1599,9 +1837,10 @@ if (!app.requestSingleInstanceLock()) {
     if (isLeaving) return
     isLeaving = true
     if (sweepTimer) clearInterval(sweepTimer)
+    pets?.stop()
     for (const one of watchers) one.close()
     event.preventDefault()
-    const release = Promise.all(registry.map(w => queuePause(w.workdir, w.flow, false).catch(() => undefined)))
+    const release = Promise.all([saving, ...registry.map(w => queuePause(w.workdir, w.flow, false).catch(() => undefined))])
     if (!running.size) {
       void Promise.race([release, new Promise(done => setTimeout(done, 3000))]).then(() => app.quit())
       return

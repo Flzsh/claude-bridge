@@ -3,12 +3,13 @@ import { describe as group, expect, test } from 'claude-code/testing'
 import { chooseWorkflow, flowOfCommand, readRecord, type Registered } from './workflows'
 
 const now = 1_000_000
-const flow = (id: string, over: Partial<Registered> = {}): Registered => ({ flow: id, workdir: `C:/p/${id}`, title: `title ${id}`, state: 'live', gate: false, paused: false, t: now - 60, t0: now - 600, ...over })
+const flow = (id: string, over: Partial<Registered> = {}): Registered => ({ flow: id, workdir: `C:/p/${id}`, title: `title ${id}`, state: 'live', gate: false, paused: false, t: now - 60, t0: now - 600, chat: '', ...over })
 
 group('workflow records', () => {
   test('a registry file is read as a workflow, and anything else is refused', () => {
     const text = JSON.stringify({ v: 1, flow: 'fm1-ab', workdir: 'C:/x', title: 'add search', t: 5, t0: 1, state: 'live', gate: { id: 'g' }, paused: true })
-    expect(readRecord(text)).toEqual({ flow: 'fm1-ab', workdir: 'C:/x', title: 'add search', state: 'live', gate: true, paused: true, t: 5, t0: 1 })
+    expect(readRecord(text)).toEqual({ flow: 'fm1-ab', workdir: 'C:/x', title: 'add search', state: 'live', gate: true, paused: true, t: 5, t0: 1, chat: '' })
+    expect(readRecord('{"flow":"a","workdir":"C:/x","t":5,"chat":"c-1"}')!.chat).toBe('c-1')
     expect(readRecord('{"flow":"../x","workdir":"C:/x","t":5}')).toBe(null)
     expect(readRecord('not json')).toBe(null)
     expect(readRecord('{"flow":"a","workdir":"C:/x","t":5}')!.title).toBe('workflow')
@@ -16,38 +17,49 @@ group('workflow records', () => {
 })
 
 group('which workflow a pane shows', () => {
-  test('one workflow: no tabs, and it is the folder\'s', () => {
-    const choice = chooseWorkflow([flow('a')], { folder: 'a' }, now)
+  test('this chat\'s own workflow, with no tabs when it is the only one', () => {
+    const choice = chooseWorkflow([flow('a', { chat: 'me' })], { me: 'me' }, now)
     expect(choice.flow).toBe('a')
     expect(choice.tabs).toBe(undefined)
+    // of several it started, the newest
+    expect(chooseWorkflow([flow('old', { chat: 'me', t0: 1 }), flow('new', { chat: 'me' })], { me: 'me' }, now).flow).toBe('new')
+  })
+
+  test('another chat\'s workflow is a tab, never what this chat shows', () => {
+    const choice = chooseWorkflow([flow('theirs', { chat: 'other' }), flow('before stamps')], { me: 'me' }, now)
+    expect(choice.flow).toBe(null)
+    expect(choice.record).toBe(null)
+    expect(choice.tabs!.map(tab => tab.active)).toEqual([false, false])
+    expect(chooseWorkflow([flow('theirs', { chat: 'other' })], { me: 'me' }, now).tabs!.length).toBe(1)
+    // a chat with no id owns nothing
+    expect(chooseWorkflow([flow('x')], { me: '' }, now).flow).toBe(null)
   })
 
   test('several: a tab each in order of start, the chat\'s own on top, then the picked one', () => {
     const records = [flow('late', { t0: now - 100, gate: true }), flow('early', { t0: now - 900, paused: true }), flow('mine', { t0: now - 500, t: now - 1 })]
-    const chat = chooseWorkflow(records, { chat: 'mine', folder: 'late' }, now)
+    const chat = chooseWorkflow(records, { chat: 'mine', me: 'me' }, now)
     expect(chat.flow).toBe('mine')
     expect(chat.tabs!.map(tab => [tab.flow, tab.mark, tab.active])).toEqual([
       ['early', 'paused', false],
       ['mine', 'working', true],
       ['late', 'waiting', false],
     ])
-    // the folder's workflow when this chat ran none; a click wins over both
-    expect(chooseWorkflow(records, { folder: 'late' }, now).flow).toBe('late')
-    expect(chooseWorkflow(records, { pick: 'early', chat: 'mine', folder: 'late' }, now).flow).toBe('early')
+    // a click wins over it
+    expect(chooseWorkflow(records, { pick: 'early', chat: 'mine', me: 'me' }, now).flow).toBe('early')
     // a picked or chat workflow Bridge no longer knows of falls back
-    expect(chooseWorkflow(records, { pick: 'gone', chat: 'gone', folder: 'late' }, now).flow).toBe('late')
+    expect(chooseWorkflow([...records, flow('own', { chat: 'me' })], { pick: 'gone', chat: 'gone', me: 'me' }, now).flow).toBe('own')
   })
 
   test('a done workflow stays 20 minutes, a live one silent for 6 hours is dropped', () => {
-    const records = [flow('done', { state: 'done', t: now - 21 * 60 }), flow('old', { t: now - 7 * 3600 }), flow('a')]
-    const choice = chooseWorkflow(records, { folder: 'a' }, now)
+    const records = [flow('done', { state: 'done', t: now - 21 * 60 }), flow('old', { t: now - 7 * 3600 }), flow('a', { chat: 'me' })]
+    const choice = chooseWorkflow(records, { me: 'me' }, now)
     expect(choice.tabs).toBe(undefined)
-    expect(chooseWorkflow([flow('done', { state: 'done', t: now - 60 }), flow('a')], { folder: 'a' }, now).tabs!.map(tab => tab.mark)).toEqual(['done', 'working'])
+    expect(chooseWorkflow([flow('done', { state: 'done', t: now - 60 }), flow('a', { chat: 'me' })], { me: 'me' }, now).tabs!.map(tab => tab.mark)).toEqual(['done', 'working'])
   })
 
   test('at most six tabs, the shown one always among them', () => {
     const records = Array.from({ length: 9 }, (_, i) => flow(`f${i}`, { t: now - i, t0: now - 100 + i }))
-    const choice = chooseWorkflow(records, { chat: 'f8', folder: 'f0' }, now)
+    const choice = chooseWorkflow(records, { chat: 'f8', me: 'me' }, now)
     expect(choice.flow).toBe('f8')
     expect(choice.tabs!.length).toBe(6)
     expect(choice.tabs!.some(tab => tab.flow === 'f8' && tab.active)).toBe(true)

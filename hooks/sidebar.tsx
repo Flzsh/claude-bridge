@@ -12,7 +12,7 @@ import type { EngineInterface, On } from 'claude-code'
 
 import type { SidebarState, SidebarTab } from '../types'
 import { bashPath } from '../core/console'
-import { currentFlow, ofFlow, parseFlow, type FlowEvent } from '../core/flow'
+import { ofFlow, parseFlow, type FlowEvent } from '../core/flow'
 import { ago, emptyAlt, emptySvg, lastFlow, onWhite, PANE_THEME, PANE_THEME_WHITE, paneAlt, paneModel, paneSvg, pictureWidth, type EmptyModel, type PaneTheme } from '../core/pane'
 import { parseWorkflow, type Workflow } from '../core/workflow'
 import { chooseWorkflow, FLOW_ID, flowOfCommand, readRecord, type Registered } from '../core/workflows'
@@ -59,6 +59,8 @@ let registry: Registered[] = []
 let registryAt = 0
 // The flow the pane shows and its folder, which its controls act on.
 let shown: { flow: string | null; dir: string } = { flow: null, dir: '' }
+// This chat's id, which flow.sh stamps on the workflows it starts.
+let me = ''
 // The picture is made again only when what it shows changes, so its motion is not restarted.
 let pictureKey = ''
 let picture = { svg: '', alt: '', height: IDLE_H }
@@ -68,6 +70,7 @@ let paneColumns = 0
 
 export async function startSidebar($: EngineInterface, sessionCwd: string) {
   cwd = sessionCwd
+  me = await $.session.id()
   root = $.plugin.root.replace(/[\\/]+$/, '')
   bash = await findBash($, root)
   // Opened beside the chat without taking the keyboard, once a session: a reload of the
@@ -178,11 +181,10 @@ export async function pollSidebar($: EngineInterface) {
   if (!cwd) return
   const now = (await $.clock.now()) / 1000
   const { look, white } = await readLook($)
-  const here = await readEvents($, cwd)
   const records = await readRegistry($, now)
-  const choice = await chooseFlow($, records, currentFlow(here), now)
+  const choice = await chooseFlow($, records, now)
   const dir = choice.dir
-  const all = sameDir(dir, cwd) ? here : await readEvents($, dir)
+  const all = await readEvents($, sameDir(dir, cwd) ? cwd : dir)
   const id = choice.flow
   const mine = id ? ofFlow(all, id) : []
   shown = { flow: id, dir }
@@ -210,7 +212,7 @@ export async function pollSidebar($: EngineInterface) {
     ? null
     : {
         busy,
-        last: lastFlow(all, currentFlow(all) ?? id, now),
+        last: await ownLast($, records, now),
         runs: recentRuns().map(job => ({ provider: job.provider, title: job.title, state: job.state, ago: job.endedAgo === null ? 'running' : ago(job.endedAgo) })),
       }
 
@@ -261,10 +263,16 @@ function sameDir(a: string, b: string): boolean {
   return norm(a) === norm(b)
 }
 
+/** The last workflow this chat ran, however long ago, for the pane with none running. */
+async function ownLast($: EngineInterface, records: readonly Registered[], now: number): Promise<EmptyModel['last']> {
+  const own = records.filter(one => me !== '' && one.chat === me).sort((a, b) => b.t - a.t)[0]
+  return own ? lastFlow(await readEvents($, own.workdir), own.flow, now) : null
+}
+
 /** The flow the pane shows, its folder, and the tabs (core/workflows.ts). */
-async function chooseFlow($: EngineInterface, records: readonly Registered[], folderFlow: string | null, now: number): Promise<{ flow: string | null; dir: string; tabs: SidebarTab[] | undefined }> {
+async function chooseFlow($: EngineInterface, records: readonly Registered[], now: number): Promise<{ flow: string | null; dir: string; tabs: SidebarTab[] | undefined }> {
   const { pick, chat } = await read($, sidebar)
-  const choice = chooseWorkflow(records, { pick, chat, folder: folderFlow }, now)
+  const choice = chooseWorkflow(records, { pick, chat, me }, now)
   return { flow: choice.flow, dir: choice.record?.workdir || cwd, tabs: choice.tabs }
 }
 
@@ -438,7 +446,7 @@ export function registerSidebar(on: On) {
           padding={0}
           minHeight={e.props.scroll.bodyRows}
         >
-          {st.tabs && st.tabs.length > 1 ? (
+          {st.tabs && st.tabs.length > 0 ? (
             <Box flexDirection="row" gap="xs" flexWrap="wrap" paddingX="lg" paddingTop="sm">
               {st.tabs.map(tab => {
                 const mark = tab.mark === 'waiting' ? '◇' : tab.mark === 'paused' ? '‖' : tab.mark === 'done' ? '✓' : '✻'
@@ -507,7 +515,7 @@ export function registerSidebar(on: On) {
       )
     }
 
-    const tabsEl = st.tabs && st.tabs.length > 1 ? (
+    const tabsEl = st.tabs && st.tabs.length > 0 ? (
       <Box flexDirection="row" gap="sm" flexWrap="wrap">
         {st.tabs.map(tab => {
           const mark = tab.mark === 'waiting' ? '◇' : tab.mark === 'paused' ? '‖' : tab.mark === 'done' ? '✓' : '✻'

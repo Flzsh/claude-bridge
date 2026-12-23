@@ -1,9 +1,9 @@
 {
   "name": "codex-bridge",
-  "version": "0.6.5",
-  "description": "Claude hands routine work to Codex on your ChatGPT plan and asks Gemini for a second plan and reviews; the Bridge app, its companion and a pane beside the chat show every workflow live",
+  "version": "0.7.0",
+  "description": "Claude hands routine work to Codex on your ChatGPT plan and asks Gemini for a second plan and reviews; the Bridge app, the three on your desktop and a pane beside the chat show every workflow live",
   "author": { "name": "Flzsh" },
   "homepage": "https://github.com/Flzsh/claude-bridge",
-  "license": "MIT",
+  "license": "MIT AND CC-BY-NC-SA-4.0",
   "types": "./types/index.d.ts"
 }
