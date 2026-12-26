@@ -2,17 +2,19 @@
 
 import type { Lane } from '../../../../core/flow'
 import { C, mix, SPIN } from '../../../../core/paint'
+import { calm } from '../house/motion'
 
 // The palette lives in core/paint, shared with the Claude Code sidebar.
 export { C, mix, SPIN }
 
 export const spin = (lane: Lane, t: number): string => {
   const one = SPIN[lane]
-  return one.frames[Math.floor(t / one.step) % one.frames.length] ?? '·'
+  return one.frames[calm() ? one.frames.length >> 1 : Math.floor(t / one.step) % one.frames.length] ?? '·'
 }
 
 /** A highlight that sweeps across running text, like Claude Code's thinking line. */
 export const shimmer = (base: string, t: number, len: number) => (i: number): string => {
+  if (calm()) return base
   const span = len + 14
   const centre = ((t * 16) % span) - 7
   return mix(base, C.bright, Math.max(0, 1 - Math.abs(i - centre) / 4) * 0.85)
@@ -38,7 +40,7 @@ export const elapsed = (s: number): string => {
   const n = Math.max(0, Math.floor(s))
   return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
 }
-export const fit = (text: string, room: number): string => (text.length > room ? text.slice(0, Math.max(0, room - 1)) + '…' : text)
+export { cellWidth, fit, wrapCells } from './term'
 
 /** Eighth blocks for meters and countdowns. */
 export const EIGHTHS = ' ▏▎▍▌▋▊▉'

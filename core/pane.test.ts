@@ -73,6 +73,28 @@ group('the pane model', () => {
     expect(paneAlt(m)).toContain('finished: shipped')
   })
 
+  test('a flow that ended because its last work failed is called stopped, in words and in both pictures', () => {
+    const picture = (more: FlowEvent[], look: 'cli' | 'drawn') => {
+      const m = paneModel([...flow, { t: 48, id: 'buildc', state: 'done' }, ...more], { ...head, state: 'done' }, false, 61)!
+      const svg = paneSvg(m, look, 61, 460, 'bare')
+      return { m, svg, words: [...svg.matchAll(/<text [^>]*>([^<]*)<\/text>/g)].map(one => one[1]) }
+    }
+    const end: FlowEvent = { t: 60, kind: 'flow', flow: 'f1', state: 'done' }
+    for (const look of ['cli', 'drawn'] as const) {
+      const fell = picture([{ t: 50, id: 'buildx', state: 'failed' }, { ...end, summary: 'at its limit' }], look)
+      expect([fell.m.finished, fell.m.fell]).toEqual([true, true])
+      expect(paneAlt(fell.m)).toContain('step 5 of 7, Build. stopped: at its limit')
+      expect(fell.words).toContain('stopped')
+      expect(fell.words).toContain('Stopped')
+      expect(fell.words.filter(one => /finished|^done$|✓/i.test(one!))).toEqual([])
+      // nothing moves in it any more
+      expect(fell.svg.replace(/<defs>[\s\S]*?<\/defs>/, '')).not.toContain('<animate')
+      expect(picture([{ t: 50, id: 'buildx', state: 'failed' }, end], look).words).not.toContain('every step is done')
+      const well = picture([{ t: 50, id: 'buildx', state: 'done' }, end], look)
+      expect([well.m.fell, well.words.includes('Finished'), well.words.includes('every step is done')]).toEqual([false, true, true])
+    }
+  })
+
   test('nothing to show: no flow, or one left alone for long', () => {
     expect(paneModel([], head, false, 1)).toBe(null)
     expect(paneModel(flow, null, false, 30)).toBe(null)
@@ -230,6 +252,12 @@ group('the pane with no workflow', () => {
     expect(last.ago).toBe('2h ago')
     expect(lastFlow(ended, null, 0)).toBe(null)
     expect(lastFlow([], 'f1', 0)).toBe(null)
+    // the one that ended last says how it went, not the one that began last
+    const back = (first: 'done' | 'failed', then: 'done' | 'failed') => lastFlow([...ended.slice(0, -1), { t: 50, flow: 'f1', id: 'buildc', state: first }, { t: 51, flow: 'f1', id: 'buildx', state: then }, ended.at(-1)!], 'f1', 99)!.finished
+    expect([back('done', 'failed'), back('failed', 'done')]).toEqual([false, true])
+    // stopped, taken up again under the same name and finished: its last ending counts
+    const again = [...ended.slice(0, -1), { t: 60, flow: 'f1', kind: 'flow', state: 'done', summary: 'Stopped by you' }, { t: 61, flow: 'f1', id: 'more', lane: 'claude', state: 'running' }, { t: 90, flow: 'f1', id: 'more', state: 'done' }, { t: 91, flow: 'f1', kind: 'flow', state: 'done', summary: 'all there' }] as FlowEvent[]
+    expect([lastFlow(again.slice(0, -3), 'f1', 99)!.finished, lastFlow(again, 'f1', 99)!.finished, lastFlow(again, 'f1', 99)!.summary]).toEqual([false, true, 'all there'])
   })
 
   test('ages read as people say them', () => {
@@ -269,6 +297,10 @@ group('the pane with no workflow', () => {
     expect(head(svg)).toContain('working')
     expect(head(svg)).not.toContain('claude')
     expect(head(emptySvg({ busy: true, last: null, runs: [] }, 'cli', 460))).toContain('claude')
+    // with Codex or Gemini in front, a run can be Claude's
+    const asked = emptySvg({ busy: false, last: null, runs: [{ provider: 'claude', title: 'reads the brief', state: 'done', ago: '2 min ago' }] }, 'drawn')
+    expect(asked).toContain('reads the brief')
+    expect(asked).not.toContain('undefined')
     expect(emptyLayoutWidth(460)).toBe(400)
     expect(emptyLayoutWidth(360)).toBe(313)
   })

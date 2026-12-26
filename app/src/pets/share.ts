@@ -26,11 +26,22 @@ export type Prefs = {
   shy: boolean
   /** The keyboard: the one who presses the keys you press; null: off. */
   keys: Girl | null
+  /** What each does for as long as nothing happens: the name of one of her endless acts, or '' for a bit of everything. */
+  idle: Record<Girl, string>
   /** Minutes of work before she suggests a break; 0 never. */
   rest: number
   /** Which screen they live on, counted from 0. */
   screen: number
 }
+
+/** The acts without an end, and what the menu calls them. */
+export const ENDLESS: Record<Girl, { act: string; name: string }[]> = {
+  claude: [{ act: 'strolls through her library', name: 'Library walk' }, { act: 'on the butterfly swing', name: 'Swing' }],
+  gpt: [{ act: 'fishes for stars', name: 'Star fishing' }, { act: 'keeps the planets turning', name: 'Planets' }],
+  gemini: [{ act: 'skips rope', name: 'Skipping rope' }, { act: 'hoops of light', name: 'Hoops' }],
+}
+/** What the menu can ask of them all. */
+export type Together = 'hug' | 'stack' | 'apart'
 
 export const PREFS: Prefs = {
   on: true,
@@ -45,9 +56,14 @@ export const PREFS: Prefs = {
   through: false,
   shy: true,
   keys: null,
+  idle: { claude: '', gpt: '', gemini: '' },
   rest: 0,
   screen: 0,
 }
+
+/** Which keys are pressed, and whether an app fills the screen, is told by a small program that exists for Windows
+ * only (native/watch.cs): elsewhere what needs it is not offered. */
+export const WATCHED = typeof navigator === 'object' && /^win/i.test(navigator.platform ?? '')
 
 export type DeskState = {
   prefs: Prefs
@@ -64,8 +80,9 @@ export type DeskPatch = { [K in keyof Prefs]?: Prefs[K] extends object ? Partial
 
 /** The top of the building in the app's window, where a team may stand while it is looked at: its
  * middle and upper edge, how large a floor is drawn there, and how much higher one more floor makes it. */
-export type Roof = { x: number; y: number; scale: number; rise: number; flow: string; hidden: boolean }
-/** Where the app's window has something to press or read (left, top, right, bottom): they make way there. */
+/** `left`: the window is there, but nobody looks at it any more. They go home from it. */
+export type Roof = { x: number; y: number; scale: number; rise: number; flow: string; hidden: boolean; left?: boolean }
+/** Where the app's window has something to press or read (left, top, right, bottom), the most important first: nobody stands in front of it. */
 export type Papers = [number, number, number, number][]
 /** Told back to the window: how many floors are laid, and how far down the building has sunk for the next. */
 export type OnRoof = { on: boolean; flow: string; laid: number; sink: number }
@@ -94,6 +111,7 @@ export function mendPrefs(value: unknown, base: Prefs = PREFS): Prefs {
     quiet: flag('quiet'),
     through: flag('through'),
     shy: flag('shy'),
+    idle: each(girl => (raw.idle?.[girl] === '' || ENDLESS[girl].some(one => one.act === raw.idle?.[girl]) ? raw.idle[girl] : base.idle[girl])),
     keys: raw.keys === null || GIRLS.includes(raw.keys) ? raw.keys : base.keys,
     rest: Math.round(clamp(raw.rest, 0, 240, base.rest)),
     screen: Math.round(clamp(raw.screen, 0, 12, base.screen)),

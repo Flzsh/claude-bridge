@@ -3,16 +3,20 @@
 // their menu, their place in the tray, their settings, and the real work and
 // usage they are told of.
 
-import { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray, type Display } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, screen, systemPreferences, Tray, type Display } from 'electron'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { castOf, GIRLS, type Cast, type Girl, type Scene } from '../../../core/cast'
 import { fresh } from '../../../core/usage'
 import { mendPrefs, type DeskPatch, type DeskState, type OnRoof, type Papers, type Prefs, type Roof } from '../pets/share'
-import { wallsOf, type Rect, type Side } from '../pets/stage'
+import { menuAt, wallsOf, type Rect, type Side } from '../pets/stage'
 import { UsageReader } from './usage'
 import { Watcher } from './watcher'
+
+/** How long the answer of a pressed entry is watched before the menu goes, and how long it takes to go (ms). */
+const PRESSED = 170
+const FADE = 120
 
 export type PetsHost = {
   appDir: string
@@ -26,6 +30,8 @@ export type PetsHost = {
   scene(): { scene: Scene; flow: string }
   answer(flow: string, gate: string, answer: 'approve' | 'decline'): Promise<unknown>
   openMain(): void
+  /** The window on its Building page; with the workflow of this question in front, if one waits. */
+  openBuilding(asks: string | null): void
   /** The settings changed: the window shows them too. */
   changed(): void
   /** Somebody stands on the building in the window, and lays its floors. */
@@ -36,6 +42,11 @@ export type PetsHost = {
 
 const NAME: Record<Girl, string> = { claude: 'Claude', gpt: 'GPT', gemini: 'Gemini' }
 const LEVEL = 'screen-saver' as const
+/** What the page says stands on the screen: four numbers, or nothing. */
+const rectOf = (value: unknown): Rect | null => {
+  const { x, y, width, height } = (value ?? {}) as Partial<Rect>
+  return [x, y, width, height].every(n => typeof n === 'number' && Number.isFinite(n)) ? { x: x!, y: y!, width: width!, height: height! } : null
+}
 const QUIET_CAST: Cast = { on: [], roles: { claude: { act: null, line: '', detail: '', since: 0 }, gpt: { act: null, line: '', detail: '', since: 0 }, gemini: { act: null, line: '', detail: '', since: 0 } }, cues: [], floors: [], asks: null, paused: false }
 
 export class Pets {
@@ -53,6 +64,8 @@ export class Pets {
   private full = false
   private asleep = false
   private menuFor: Girl = 'claude'
+  /** Where she stands, and what else must stay in sight. */
+  private menuNear: { her: Rect; others: Rect[] } | null = null
   private menuShut: NodeJS.Timeout | null = null
   private saving: NodeJS.Timeout | null = null
   readonly reports: Record<string, unknown>[] = []
@@ -95,6 +108,7 @@ export class Pets {
   }
 
   stop() {
+    this.over = true
     if (this.timer) clearTimeout(this.timer)
     if (this.clock) clearInterval(this.clock)
     // a setting changed a moment ago is kept too
@@ -106,9 +120,11 @@ export class Pets {
     this.watcher.stop()
     this.tray?.destroy()
     this.tray = null
-    this.desk?.destroy()
+    this.sendAway()
     this.menu?.destroy()
   }
+  /** The app is on its way out, which can take some seconds: nobody is called back any more. */
+  private over = false
 
   /** Whether anyone is out: the app stays while the window is closed. */
   get out() {
@@ -137,6 +153,7 @@ export class Pets {
         size: { ...this.prefs.size, ...change.size },
         at: { ...this.prefs.at, ...change.at },
         wall: { ...this.prefs.wall, ...change.wall },
+        idle: { ...this.prefs.idle, ...change.idle },
       },
       this.prefs,
     )
@@ -164,14 +181,29 @@ export class Pets {
   }
 
   private follow() {
+    if (this.over) return
     if (this.out && !this.desk) this.make()
-    else if (!this.out && this.desk) {
-      this.desk.destroy()
-      this.desk = null
-      this.sent = ''
-      this.host.onRoof({ on: false, flow: '', laid: 0, sink: 0 })
-    }
+    else if (!this.out && this.desk) this.sendAway()
     this.trayMenu()
+  }
+
+  /** Forgotten first and closed second: whatever still happens after that finds no window to talk to. */
+  private sendAway() {
+    const { desk } = this
+    if (!desk) return
+    this.desk = null
+    this.sent = ''
+    if (!desk.isDestroyed()) desk.destroy()
+    this.host.onRoof({ on: false, flow: '', laid: 0, sink: 0 })
+  }
+
+  /** Gone without having been sent away (the graphics driver, Windows itself): she comes back by herself, at most three times in ten minutes. */
+  private lost(desk: BrowserWindow) {
+    if (this.desk !== desk) return
+    this.sendAway()
+    const now = Date.now()
+    this.falls = [...this.falls.filter(at => now - at < 600_000), now]
+    if (!this.over && this.falls.length < 4) setTimeout(() => this.follow(), 4000)
   }
 
   private make() {
@@ -204,20 +236,17 @@ export class Pets {
       },
     }))
     desk.setAlwaysOnTop(true, LEVEL)
+    // macOS: on every Space, as a desktop pet is expected to be
+    if (process.platform === 'darwin') desk.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true })
     desk.setIgnoreMouseEvents(true)
     this.catching = false
     desk.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     desk.webContents.on('will-navigate', event => event.preventDefault())
     desk.webContents.on('render-process-gone', (_event, details) => {
       this.report({ gone: details.reason })
-      this.host.onRoof({ on: false, flow: '', laid: 0, sink: 0 })
-      if (this.desk !== desk) return
-      desk.destroy()
-      this.desk = null
-      this.sent = ''
-      // the graphics driver gave up on her: she comes back by herself, a few times at most
-      if (this.falls++ < 3) setTimeout(() => this.follow(), 4000)
+      this.lost(desk)
     })
+    desk.on('closed', () => this.lost(desk))
     void desk.loadFile(join(this.host.distDir, 'desk.html'))
     desk.once('ready-to-show', () => {
       if (this.desk !== desk) return
@@ -226,10 +255,11 @@ export class Pets {
       desk.webContents.send('desk-walls', this.walls())
       if (this.roofSent) desk.webContents.send('desk-roof', JSON.parse(this.roofSent))
       if (this.papersSent !== '[]') desk.webContents.send('desk-papers', JSON.parse(this.papersSent))
+      if (this.barSent) desk.webContents.send('desk-bar', JSON.parse(this.barSent))
       this.watch()
     })
   }
-  private falls = 0
+  private falls: number[] = []
 
   private walls(): Side[] {
     const own = this.display()
@@ -241,6 +271,7 @@ export class Pets {
     if (!this.desk) return
     this.desk.setBounds(this.host.area ?? this.display().workArea)
     this.desk.webContents.send('desk-walls', this.walls())
+    this.bar(this.barAt)
   }
 
   /** The building in the app's window can be stood on, here on the screen; null: nobody looks at it. */
@@ -262,6 +293,17 @@ export class Pets {
     this.desk?.webContents.send('desk-papers', JSON.parse(next))
   }
   private papersSent = '[]'
+  /** Where the companion bar is on the screen, while it shows: nobody stands in front of it. */
+  bar(at: Papers[number] | null) {
+    this.barAt = at
+    const area = this.host.area ?? this.display().workArea
+    const next = at ? JSON.stringify([at[0] - area.x, at[1] - area.y, at[2] - area.x, at[3] - area.y]) : ''
+    if (next === this.barSent) return
+    this.barSent = next
+    this.desk?.webContents.send('desk-bar', next ? JSON.parse(next) : null)
+  }
+  private barAt: Papers[number] | null = null
+  private barSent = ''
 
   private sleep(on: boolean) {
     this.locked = on
@@ -407,12 +449,44 @@ export class Pets {
   private openMenu() {
     this.menu?.webContents.send('menu-show', { who: this.menuFor, state: this.state(), screens: screen.getAllDisplays().length })
   }
+  /** When something in the menu was pressed that also closes it. */
+  private pressed = 0
+  private fading: NodeJS.Timeout | null = null
+  /** It goes by degrees, and what was pressed is seen to move first. Meanwhile it takes no clicks. */
   private hideMenu() {
-    if (!this.menu?.isVisible()) return
-    this.menu.hide()
-    // given back when it has not been needed for a while
-    if (this.menuShut) clearTimeout(this.menuShut)
-    this.menuShut = setTimeout(() => this.menu?.destroy(), 60_000)
+    const { menu } = this
+    if (!menu?.isVisible() || this.fading) return
+    menu.setIgnoreMouseEvents(true)
+    this.desk?.webContents.send('desk-menu', false)
+    const from = Date.now() + (Date.now() - this.pressed < 60 ? PRESSED : 0)
+    const away = () => {
+      this.stopFading()
+      if (menu.isDestroyed()) return
+      menu.hide()
+      // given back when it has not been needed for a while
+      if (this.menuShut) clearTimeout(this.menuShut)
+      this.menuShut = setTimeout(() => this.menu?.destroy(), 60_000)
+    }
+    if (systemPreferences.getAnimationSettings().prefersReducedMotion) return away()
+    this.fading = setInterval(() => {
+      const gone = (Date.now() - from) / FADE
+      if (menu.isDestroyed() || gone >= 1) away()
+      else if (gone > 0) menu.setOpacity(1 - gone * gone)
+    }, 15)
+  }
+  private stopFading() {
+    if (this.fading) clearInterval(this.fading)
+    this.fading = null
+  }
+
+  /** Beside her or over her head, so that she stays in sight while her size is changed; of these the one that hides least and is near the pointer. */
+  private menuPlace(width: number, height: number): Rect {
+    const p = screen.getCursorScreenPoint()
+    const area = this.host.area ?? screen.getDisplayNearestPoint(p).workArea
+    const size = { width: Math.min(600, Math.ceil(width)), height: Math.min(area.height, Math.ceil(height)) }
+    const page = this.desk?.getBounds()
+    const here = (one: Rect): Rect => ({ ...one, x: one.x + (page?.x ?? 0), y: one.y + (page?.y ?? 0) })
+    return menuAt(size, p, this.menuNear && page ? { her: here(this.menuNear.her), others: this.menuNear.others.map(here) } : null, area)
   }
 
   private wire() {
@@ -441,15 +515,21 @@ export class Pets {
       return this.host.answer(flow, gate, answer)
     })
     hear('desk-prefs', change => {
+      this.pressed = Date.now()
       if (change && typeof change === 'object') this.patch(change as DeskPatch)
     })
-    hear('desk-menu', value => {
+    hear('desk-menu', (value, near) => {
       const who = girl(value)
-      if (who) this.showMenu(who)
+      if (!who) return
+      const { her, others } = (near ?? {}) as { her?: unknown; others?: unknown }
+      const stands = rectOf(her)
+      this.menuNear = stands && { her: stands, others: (Array.isArray(others) ? others.slice(0, 6) : []).map(rectOf).filter(one => one !== null) }
+      this.showMenu(who)
     })
     hear('desk-open', () => {
+      this.pressed = Date.now()
       this.hideMenu()
-      this.host.openMain()
+      this.host.openBuilding(this.state().cast.asks?.flow ?? null)
     })
     hear('desk-usage', value => {
       const who = girl(value)
@@ -469,20 +549,26 @@ export class Pets {
     })
     hear('menu-size', (width, height) => {
       if (!this.menu || typeof width !== 'number' || typeof height !== 'number') return
-      const p = screen.getCursorScreenPoint()
-      const area = screen.getDisplayNearestPoint(p).workArea
-      const w = Math.min(600, Math.ceil(width))
-      const h = Math.min(area.height, Math.ceil(height))
-      const x = Math.min(Math.max(area.x, p.x - 24), area.x + area.width - w)
-      const y = p.y - h + 24 >= area.y ? Math.min(p.y - h + 24, area.y + area.height - h) : Math.min(p.y - 12, area.y + area.height - h)
-      this.menu.setBounds({ x: Math.round(x), y: Math.round(Math.max(area.y, y)), width: w, height: h })
+      this.stopFading()
+      this.menu.setIgnoreMouseEvents(false)
+      this.menu.setOpacity(1)
+      this.menu.setBounds(this.menuPlace(width, height))
       this.menu.show()
       this.menu.focus()
+      this.desk?.webContents.send('desk-menu', true)
     })
     hear('menu-close', () => this.hideMenu())
+    hear('menu-together', how => {
+      this.pressed = Date.now()
+      if (how === 'hug' || how === 'stack' || how === 'apart') this.desk?.webContents.send('desk-together', how)
+    })
     hear('desk-rested', () => {
       this.since = Date.now()
       this.push()
+    })
+    // the graphics chip was reset (sleep, a new driver, another chip): whatever was on it is gone, so her window is made anew
+    hear('desk-again', () => {
+      if (this.desk) this.lost(this.desk)
     })
     hear('desk-quit', () => app.quit())
   }
@@ -493,7 +579,8 @@ export class Pets {
     const image = nativeImage.createFromPath(this.host.icon)
     this.tray = new Tray(image.isEmpty() ? image : image.resize({ width: 16, height: 16 }))
     this.tray.setToolTip('Bridge')
-    this.tray.on('click', () => this.host.openMain())
+    // on macOS a click opens the menu, so there it does nothing else
+    if (process.platform !== 'darwin') this.tray.on('click', () => this.host.openMain())
     this.trayMenu()
   }
   private trayMenu() {

@@ -8,6 +8,7 @@ import type { ElementTable, EngineInterface } from 'claude-code'
 import type { Job, JobDetail } from '../types'
 import { clip, detail, headline, isVisible, logTail, modelName, ordered, providerName, runsDir, timing, toJob } from '../core/jobs'
 import type { PaneTheme } from '../core/pane'
+import { span } from '../core/pane-house'
 
 export const jobs = atom({ plugin: 'codex-bridge', key: 'jobs' } as const, [])
 export const hiddenIds = atom({ plugin: 'codex-bridge', key: 'hiddenIds' } as const, [])
@@ -214,6 +215,70 @@ export async function runsSection($: EngineInterface, { Box, Button, Markdown, T
             <Button key="hide-finished" label="Hide finished" onPress={() => update($, hiddenIds, ids => [...ids, ...finished].slice(-200))} />
           )}
         </Box>
+      )}
+    </Box>
+  )
+}
+
+/** How long a run took or has taken, as the painted pane's board says times. */
+const took = (job: Job) => {
+  const time = span(job.seconds)
+  if (job.state === 'running') return time
+  if (job.state === 'lost') return 'was lost'
+  return job.state === 'failed' ? `did not work, ${time}` : `${time}, ${span(job.endedAgo ?? 0)} ago`
+}
+
+/** The runs in the painted look: on a sheet below the painting, what each was for, then who does it
+ * and how long; opened, what was sent and what came back. */
+export async function runsSheet($: EngineInterface, { Box, Button, Markdown, Text }: Els, theme: PaneTheme, makers: Record<Job['provider'], string>) {
+  const hidden = await read($, hiddenIds)
+  const list = ordered((await read($, jobs)).filter(job => !hidden.includes(job.id)))
+  if (!list.length) return null
+  const isOpen = await read($, isCardOpen)
+  const finished = list.filter(job => job.state !== 'running').map(job => job.id)
+  const running = list.length - finished.length
+  const open = await read($, expandedIds)
+  const texts = await read($, details)
+  const slip = (words: string | undefined) => (
+    <Box borderStyle="round" borderColor={theme.slip ?? theme.ground} backgroundColor={theme.slip ?? theme.ground} paddingX="sm">
+      <Markdown text={words || 'Loading'} />
+    </Box>
+  )
+  return (
+    <Box key="runs" flexDirection="column" gap="sm" borderStyle="round" borderColor={theme.edge} backgroundColor={theme.ground} paddingX="md" paddingTop="sm" paddingBottom="sm">
+      <Button key="toggle-runs" label="Codex and Gemini runs" plain onPress={() => toggleRuns($)}>
+        <Text weight="semibold" color={theme.ink}>{`${isOpen ? '▾' : '▸'} Runs`}</Text>
+        <Text color={running > 0 ? theme.running : theme.dim}>{`  ${running > 0 ? `${running} at work` : list.length}`}</Text>
+      </Button>
+      {isOpen &&
+        list.map(job => {
+          const isJobOpen = open.includes(job.id)
+          const name = providerName(job.provider)
+          return (
+            <Box key={job.id} flexDirection="column" gap="xs">
+              <Button key={`job-${job.id}`} label={job.title || name} plain onPress={() => toggle($, job.id)}>
+                <Text weight="semibold" color={theme.ink} wrap="truncate-end">{job.title || modelName(job.model)}</Text>
+              </Button>
+              <Text wrap="truncate-end">
+                <Text weight="semibold" color={makers[job.provider]}>{name}</Text>
+                <Text color={job.state === 'failed' ? theme.bad : job.state === 'lost' ? theme.warn : theme.dim}>{`  ${took(job)}`}</Text>
+              </Text>
+              {isJobOpen && (
+                <Box flexDirection="column" gap="xs" paddingBottom="xs">
+                  <Text color={theme.dim}>{[modelName(job.model), job.effort, job.account, job.exit ? `exit ${job.exit}` : '', job.workdir].filter(Boolean).join(', ')}</Text>
+                  <Text weight="semibold" color={theme.ink}>Brief</Text>
+                  {slip(texts[job.id]?.brief)}
+                  {job.state !== 'running' && <Text weight="semibold" color={theme.ink}>Result</Text>}
+                  {job.state !== 'running' && slip(texts[job.id]?.reply)}
+                </Box>
+              )}
+            </Box>
+          )
+        })}
+      {isOpen && finished.length > 0 && (
+        <Button key="hide-finished" label="Hide finished" plain onPress={() => update($, hiddenIds, ids => [...ids, ...finished].slice(-200))}>
+          <Text weight="semibold" color={theme.accent}>Hide finished</Text>
+        </Button>
       )}
     </Box>
   )

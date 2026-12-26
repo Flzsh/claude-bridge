@@ -18,6 +18,8 @@ const POLL_MS = 1500
 let cwd = ''
 let root = ''
 let isPolling = false
+// A run Bridge itself started (claude.sh sets BRIDGE_WORKER): it takes no notes, shows no status and is told nothing of Bridge.
+let isWorker = false
 
 /** What Claude is told about Bridge: that the person may be watching, and how to show the work there. */
 const BRIDGE_NOTE = `The person can follow your work in the Bridge pane beside the chat and in the Bridge desktop app (codex-bridge plugin). For a medium or large task, or when they ask for a Bridge workflow, write the live flow with flow.sh as the codex-bridge skill describes (start, steps with --phase, gates for their review, end), so they see each step and can approve, pause or steer. A note they leave for you arrives at your next flow.sh step as STEER=<text>: treat it as their own words.`
@@ -89,8 +91,11 @@ async function claim($: EngineInterface, path: string): Promise<boolean> {
 async function pollInbox($: EngineInterface) {
   const inbox = `${root}/inbox`
   if (!root || !cwd || !(await $.fs.exists(inbox))) return
+  const now = await $.clock.now()
   for (const entry of await $.fs.list(inbox)) {
     if (entry.kind !== 'file' || !entry.name.endsWith('.json')) continue
+    // its name begins with its time: one left an hour is no longer meant (the app takes it away then, but only while it runs)
+    if (now - Number.parseInt(entry.name, 10) > 60 * 60 * 1000) continue
     const path = `${inbox}/${entry.name}`
     if (await $.fs.exists(`${path}.taken`)) continue
     let handoff: { cwd?: unknown; mode?: unknown; text?: unknown }
@@ -110,11 +115,22 @@ async function pollInbox($: EngineInterface) {
   }
 }
 
+/** The first session after an update: what the person set in the version before comes along (bring.mjs, once for each version). */
+async function bringAlong($: EngineInterface) {
+  try {
+    if (!(await $.fs.exists(`${root}/status/brought.txt`))) await $.process.run(['node', `${root}/skills/codex-bridge/bring.mjs`], { timeoutMs: 15_000 })
+  } catch {
+    // Without Node.js there was nothing to set.
+  }
+}
+
 export const register: Register = on => {
   registerConsole(on)
   registerSidebar(on)
 
   on('session.start', async ($, e, next) => {
+    isWorker = Boolean(await $.env.get('BRIDGE_WORKER'))
+    if (isWorker) return next(e)
     cwd = e.cwd
     root = $.plugin.root.replace(/[\\/]+$/, '')
     statusInit($.plugin.root, e.cwd)
@@ -122,6 +138,7 @@ export const register: Register = on => {
     $.clock.every(POLL_MS, () => {
       void poll($)
     })
+    await bringAlong($)
     await startRuns($)
     await loadEfforts($)
     // Another plugin may own /codex already; the pane works without it.
@@ -139,10 +156,11 @@ export const register: Register = on => {
 
   // Claude's own status for the Bridge companion and pane: the main loop only, never a subagent's.
   on('turn.start', async ($, e, next) => {
-    if ((e as { agentId?: string }).agentId === undefined) void writeStatus($, 'thinking')
+    if (!isWorker && (e as { agentId?: string }).agentId === undefined) void writeStatus($, 'thinking')
     return next(e)
   })
   on('tool.call', async ($, e, next) => {
+    if (isWorker) return next(e)
     if ((e as { agentId?: string }).agentId === undefined) void writeStatus($, 'tool', describeTool(e.tool, e as unknown as Record<string, unknown>))
     const answered = await next(e)
     // this chat's flow.sh commands tell the pane which workflow is its own
@@ -158,19 +176,20 @@ export const register: Register = on => {
     return answered
   })
   on('turn.complete', async ($, e, next) => {
-    if ((e as { agentId?: string }).agentId === undefined) void writeStatus($, 'idle')
+    if (!isWorker && (e as { agentId?: string }).agentId === undefined) void writeStatus($, 'idle')
     return next(e)
   })
 
   // how much of the limits and of the context is used, each time it moves
   on('session.measure', async ($, e, next) => {
-    void writeUsage($, e)
+    if (!isWorker) void writeUsage($, e)
     return next(e)
   })
 
   // Claude knows the person may be watching in Bridge, and how to show the work there.
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
+    if (isWorker) return composed
     return { ...composed, sections: [...composed.sections, { id: 'codex-bridge:bridge', text: BRIDGE_NOTE, scope: 'session' as const }] }
   })
 

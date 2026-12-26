@@ -23,6 +23,9 @@ function entry(flow: string, workdir: string, fields: Partial<Omit<Workflow, 'fl
   return { v: 1, ...record }
 }
 
+/** The log of a project while these workflows wait for their review. */
+const waiting = (...flows: string[]) => flows.map(flow => `${JSON.stringify({ t: now - 1, flow, id: gate.id, kind: 'gate', state: 'waiting' })}\n`).join('')
+
 function writeEntry(dir: string, record: { flow: string } & Record<string, unknown>, name = `${record.flow}.json`) {
   return writeFile(join(dir, name), JSON.stringify(record))
 }
@@ -53,7 +56,8 @@ async function link(t: TestContext, target: string, path: string, type: 'file' |
 }
 
 test('the registry reads a valid entry and ignores invalid files', async t => {
-  const { root, dir, workdir } = await setup(t)
+  const { root, dir, workdir, log } = await setup(t)
+  await writeFile(log, waiting('valid'))
   const fields = { gate: { ...gate, until: now + 15.5 }, paused: true }
   const relativePath = relative(process.cwd(), workdir)
   const missingLog = join(root, 'missing-log')
@@ -96,7 +100,8 @@ test('the registry returns the real project path', async t => {
 })
 
 test('only live flows without a gate go quiet after inactivity', async t => {
-  const { dir, workdir } = await setup(t)
+  const { dir, workdir, log } = await setup(t)
+  await writeFile(log, waiting('waiting'))
   const recent = now - 14 * minute
   const stale = now - 16 * minute
   await writeEntry(dir, entry('recent', workdir, { t: recent }))
@@ -106,6 +111,21 @@ test('only live flows without a gate go quiet after inactivity', async t => {
 
   const quiet = Object.fromEntries((await readRegistry(dir, now)).map(one => [one.flow, one.quiet]))
   assert.deepEqual(quiet, { recent: false, quiet: true, waiting: false, done: false })
+})
+
+test('a review that its own log has closed holds up nobody, whatever its record still says', async t => {
+  const { root, dir, workdir, log } = await setup(t)
+  const other = join(root, 'other')
+  await mkdir(join(other, '.bridge'), { recursive: true })
+  await writeFile(join(other, '.bridge', 'flow.jsonl'), waiting('new'))
+  await writeEntry(dir, entry('new', other, { gate: { ...gate, until: now + 30 } }))
+  await writeEntry(dir, entry('old', workdir, { gate: { ...gate, until: now - 300 } }))
+  const deck = async () => deckOrder(await readRegistry(dir, now), null).map(one => one.flow)
+  await writeFile(log, waiting('old'))
+  assert.deepEqual(await deck(), ['old', 'new'])
+  // its session went on with the version before the update, and ended there
+  await writeFile(log, `${waiting('old')}${JSON.stringify({ t: now, flow: 'old', kind: 'flow', state: 'done' })}\n`)
+  assert.deepEqual(await deck(), ['new'])
 })
 
 test('the registry rejects a linked project and the sweep leaves a dangling project link alone', async t => {
@@ -162,7 +182,7 @@ test('the sweep leaves entries under linked directories alone', async t => {
 })
 
 test('the sweep removes only expired entries and entries whose project disappeared', async t => {
-  const { root, dir, workdir } = await setup(t)
+  const { root, dir, workdir, log } = await setup(t)
   const active = { t0: now - 8 * day }
   const done = { ...active, state: 'done' as const }
   const missingLog = join(root, 'missing-log')
@@ -173,15 +193,26 @@ test('the sweep removes only expired entries and entries whose project disappear
   await writeEntry(dir, entry('live-expired', workdir, { ...active, t: now - 7 * day - 0.25 }))
   await writeEntry(dir, entry('live-boundary', workdir, { ...active, t: now - 7 * day }))
   await writeEntry(dir, entry('live-recent', workdir, { ...active, t: now - 7 * day + 0.25 }))
+  // one that waits for its owner without an end is kept for a month; a timed review whose time is over waits for nobody
+  const asks = { ...gate, noAuto: true }
+  await writeEntry(dir, entry('asks', workdir, { t0: now - 40 * day, t: now - 30 * day, gate: asks }))
+  await writeEntry(dir, entry('asks-expired', workdir, { t0: now - 40 * day, t: now - 30 * day - 0.25, gate: asks }))
+  await writeEntry(dir, entry('held', workdir, { ...active, t: now - 8 * day, gate }))
+  // over by its own log, though its record waits on: its session ended with the version before the update
+  await writeEntry(dir, entry('over', workdir, { ...active, t: now - 8 * day, gate: asks }))
+  const over = [{ id: gate.id, kind: 'gate', state: 'waiting' }, { kind: 'flow', state: 'done' }].map(one => `${JSON.stringify({ t: now - 8 * day, flow: 'over', ...one })}\n`)
+  await writeFile(log, `${over.join('')}${waiting('asks', 'asks-expired', 'held')}`)
+  await writeEntry(dir, entry('paused', workdir, { ...active, t: now - 8 * day, paused: true }))
+  await writeEntry(dir, entry('timed-expired', workdir, { ...active, t: now - 8 * day, gate: { ...gate, until: now - 8 * day + 30 } }))
   await writeEntry(dir, entry('missing-project', join(root, 'missing-project')))
   await writeEntry(dir, entry('missing-log', missingLog))
   await writeEntry(dir, entry('pending', workdir, { ...done, t: now - 2 * day }), 'pending.json.tmp-write')
   await writeFile(join(dir, 'bad-json.json'), '{')
 
-  assert.equal(await sweepRegistry(dir, now), 3)
+  assert.equal(await sweepRegistry(dir, now), 6)
   assert.deepEqual((await readdir(dir)).sort(), [
-    'bad-json.json', 'done-boundary.json', 'done-recent.json', 'live-boundary.json',
-    'live-recent.json', 'missing-log.json', 'pending.json.tmp-write',
+    'asks.json', 'bad-json.json', 'done-boundary.json', 'done-recent.json', 'held.json', 'live-boundary.json',
+    'live-recent.json', 'missing-log.json', 'paused.json', 'pending.json.tmp-write',
   ])
   assert.equal(await sweepRegistry(dir, now), 0)
   assert.equal(await sweepRegistry(join(root, 'missing-registry'), now), 0)

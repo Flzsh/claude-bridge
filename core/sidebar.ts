@@ -4,7 +4,7 @@
 // without one, are core/pane.ts.
 
 import { stagesFor, type Size } from './console'
-import { fold, LANE, type FlowEvent, type Lane, type Step } from './flow'
+import { fell, fold, LANE, type FlowEvent, type Lane, type Step } from './flow'
 import { esc, NAME, SPIN } from './paint'
 
 export type Look = 'cli' | 'drawn'
@@ -20,6 +20,8 @@ export type SidebarView = {
   id: string
   title: string
   finished: boolean
+  /** It ended because its last work failed. */
+  fell: boolean
   paused: boolean
   phases: PhaseRow[]
   /** The step now, counted from 0; -1 when the flow names no steps. */
@@ -43,13 +45,15 @@ export function sidebarView(
 ): SidebarView | null {
   if (!head || !events.length) return null
   const lastT = events[events.length - 1]!.t
-  const steps = [...fold(events, at).values()]
+  const folded = fold(events, at)
+  const steps = [...folded.values()]
   const working = steps
     .filter(s => s.state === 'running' && s.kind !== 'gate' && s.kind !== 'steer')
     .sort((a, b) => b.t0 - a.t0 || LANE[b.lane] - LANE[a.lane])
   const gate = steps.find(s => s.state === 'waiting' && s.kind === 'gate') ?? null
   if (at - lastT > QUIET_AFTER && !working.length && !gate) return null
   const finished = head.state === 'done'
+  const stopped = finished && fell(folded, [...events].reverse().find(e => e.kind === 'flow' && e.state === 'done'))
   const size = (['small', 'medium', 'large'].includes(head.size ?? '') ? head.size : 'large') as Size
   const labels = stagesFor(size, workflow).map(stage => stage.label).slice(0, MAX_PHASES)
   const top = steps.reduce((p, s) => Math.max(p, typeof s.phase === 'number' ? s.phase : -1), -1)
@@ -61,7 +65,8 @@ export function sidebarView(
           const mine = steps.filter(s => s.phase === p && s.kind !== 'steer')
           // who: a review is yours; otherwise the agents who worked in that step, at most two
           const lanes: Lane[] = mine.some(s => s.kind === 'gate') ? ['you'] : [...new Set(mine.map(s => s.lane))].slice(0, 2)
-          return { label, state: finished || p < phase ? 'done' : p === phase ? 'now' : 'next', lanes }
+          // one that stopped never came to the steps after it
+          return { label, state: (finished && !stopped) || p < phase ? 'done' : p === phase ? 'now' : 'next', lanes }
         })
   const detailOf = (s: Step): string => {
     const m = s.meter
@@ -73,6 +78,7 @@ export function sidebarView(
     id: head.id,
     title: head.title,
     finished,
+    fell: stopped,
     paused,
     phases,
     phase,
@@ -102,7 +108,7 @@ export function sidebarAlt(view: SidebarView): string {
   const now = view.phases[view.phase]
   const step = now ? `step ${view.phase + 1} of ${view.phases.length}, ${now.label}` : ''
   const who = view.working.map(w => `${NAME[w.lane]} ${w.title}`).join('; ')
-  const state = view.finished ? 'finished' : view.gate ? `waiting for you: ${view.gate.title}` : view.paused ? 'paused' : who || 'between steps'
+  const state = view.finished ? (view.fell ? 'stopped' : 'finished') : view.gate ? `waiting for you: ${view.gate.title}` : view.paused ? 'paused' : who || 'between steps'
   return [`Workflow: ${view.title}`, step, state].filter(Boolean).join('. ')
 }
 

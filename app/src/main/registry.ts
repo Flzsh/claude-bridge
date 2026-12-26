@@ -1,8 +1,9 @@
 import { constants, type Stats } from 'node:fs'
-import { lstat, readdir, readFile, realpath, unlink } from 'node:fs/promises'
+import { appendFile, lstat, readdir, readFile, realpath, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
-import { flowFile, safeId } from './flow'
+import { byItsLog } from './copies'
+import { flowFile, pastFile, safeId } from './flow'
 
 export type Workflow = {
   flow: string
@@ -14,6 +15,8 @@ export type Workflow = {
   state: 'live' | 'done'
   gate: { id: string; title: string; until: number | null; noAuto: boolean } | null
   paused: boolean
+  /** Over because its last work failed. */
+  fell?: boolean
   quiet: boolean
 }
 
@@ -48,7 +51,7 @@ async function readEntry(file: string) {
     if (typeof title !== 'string' || (size !== null && typeof size !== 'string') || typeof paused !== 'boolean') return null
     if (!isTime(t0) || !isTime(t) || (state !== 'live' && state !== 'done')) return null
     if (gate !== null && !isGate(gate)) return null
-    const workflow: Omit<Workflow, 'quiet'> = { flow: safeId(entry.flow), workdir, title, size, t0, t, state, gate, paused }
+    const workflow: Omit<Workflow, 'quiet'> = { flow: safeId(entry.flow), workdir, title, size, t0, t, state, gate, paused, ...(entry.fell === true ? { fell: true } : {}) }
     return { workflow, info }
   } catch {
     return null
@@ -66,8 +69,9 @@ export async function readRegistry(dir: string, now: number): Promise<Workflow[]
       const workdir = await realpath(workflow.workdir)
       const log = flowFile(workdir)
       if (!(await lstat(dirname(log))).isDirectory() || !(await lstat(log)).isFile()) continue
-      const quiet = workflow.state === 'live' && workflow.gate === null && now - workflow.t > 15 * 60
-      workflows.push({ ...workflow, workdir, quiet })
+      const told = await byItsLog(workdir, workflow)
+      const quiet = told.state === 'live' && told.gate === null && now - told.t > 15 * 60
+      workflows.push({ ...told, workdir, quiet })
     } catch {
       // The project may have moved since the registry was written.
     }
@@ -103,13 +107,20 @@ export async function sweepRegistry(dir: string, now: number): Promise<number> {
     const file = join(folder, name)
     const entry = await readEntry(file)
     if (!entry) continue
-    const { workflow, info } = entry
-    const maxAge = workflow.state === 'done' ? DAY : 7 * DAY
+    const { workflow: known, info } = entry
+    // whether its review still waits is told by its own log, here too
+    const workflow = await byItsLog(known.workdir, known).catch(() => known)
+    // one that waits for its owner without an end (a pause, a review without a clock) is kept for a month; a timed
+    // review whose time ran out waits for nobody: whoever counted it down is gone
+    const waits = workflow.paused || (workflow.gate !== null && deadline(workflow.gate) === Infinity)
+    const maxAge = (workflow.state === 'done' ? 1 : waits ? 30 : 7) * DAY
     const expired = now - workflow.t > maxAge
     if (!expired && !(await workdirMissing(workflow.workdir))) continue
     try {
       // flow.sh may have replaced the entry since we read it.
       if (!(await unlinkedDirectory(folder)) || !unchanged(info, await lstat(file))) continue
+      // it was begun there all the same: flowPayload and flow.sh ask
+      await appendFile(pastFile(folder), `${workflow.flow}\t${workflow.workdir.replace(/[\t\r\n]/g, '?')}\n`)
       await unlink(file)
       deleted++
     } catch {

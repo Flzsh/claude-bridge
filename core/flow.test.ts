@@ -1,6 +1,6 @@
 import { describe as group, expect, test } from 'claude-code/testing'
 
-import { currentFlow, D, flows, focusAt, fold, GAP, graphCell, L, layout, ofFlow, parseFlow, paused, R, U } from './flow'
+import { currentFlow, D, fell, flows, focusAt, fold, GAP, graphCell, L, lastWork, layout, ofFlow, parseFlow, paused, R, U } from './flow'
 import type { FlowEvent } from './flow'
 
 // An excerpt of the approved design prototype's timeline, including its tied starts, fork, merge and gates.
@@ -70,6 +70,31 @@ group('folding the flow', () => {
       { t: 25, id: 'gate', paused: false, until: 55 }]
     expect(fold(events, 24).get('gate')?.until).toBe(undefined)
     expect(fold(events, 25).get('gate')?.until).toBe(55)
+  })
+
+  test('how a workflow went is told by the work that ended last, not by the one that began last', () => {
+    const on = (t: number, id: string, state: FlowEvent['state'], more: Partial<FlowEvent> = {}): FlowEvent => ({ t, id, lane: 'codex', state, ...more })
+    const end: FlowEvent = { t: 9, kind: 'flow', state: 'done' }
+    const told = (...events: FlowEvent[]) => { const steps = fold(events, Number.POSITIVE_INFINITY); return [lastWork(steps)?.id, fell(steps)] }
+    // begun first, it fails last
+    expect(told(on(1, 'a', 'running'), on(2, 'b', 'running'), on(3, 'b', 'done'), on(4, 'a', 'failed'), end)).toEqual(['a', true])
+    // an earlier step was taken up again after a later one had failed
+    expect(told(on(1, 'a', 'failed'), on(2, 'b', 'failed'), on(3, 'a', 'running'), on(4, 'a', 'done'), end)).toEqual(['a', false])
+    // at one and the same time: as they stand in the file
+    expect(told(on(1, 'a', 'running'), on(1, 'b', 'running'), on(4, 'b', 'failed'), on(4, 'a', 'done'), end)).toEqual(['a', false])
+    expect(told(on(1, 'a', 'running'), on(1, 'b', 'running'), on(4, 'a', 'done'), on(4, 'b', 'failed'), end)).toEqual(['b', true])
+    // what still runs has not ended, whatever became of it before; a review is no work
+    expect(told(on(1, 'a', 'done'), on(2, 'b', 'failed'), on(3, 'b', 'running'), on(4, 'g', 'failed', { lane: 'you', kind: 'gate' }), end)).toEqual(['a', false])
+    expect(told(on(1, 'a', 'failed'), on(2, 'b', 'running'), end)).toEqual(['a', true])
+    // its end settles it: what ends later, or is asked later, changes nothing
+    expect(told(on(1, 'a', 'done'), on(2, 'b', 'running'), end, on(10, 'b', 'failed'), on(11, 'q', 'failed'))).toEqual(['a', false])
+    expect(told(on(1, 'a', 'failed'), end, on(10, 'a', 'running'), on(11, 'a', 'done'))).toEqual(['a', true])
+    // unless it is ended once more
+    expect(told(on(1, 'a', 'failed'), end, on(10, 'a', 'running'), on(11, 'a', 'done'), { ...end, t: 12 })).toEqual(['a', false])
+    expect(told(end)).toEqual([undefined, false])
+    // stopped while its review waited, after good work: it is over, and nobody finished it; one that says so in the middle of a line did
+    const stopped = fold([on(1, 'a', 'done'), on(2, 'g', 'failed', { lane: 'you', kind: 'gate' })], Number.POSITIVE_INFINITY)
+    expect([fell(stopped), fell(stopped, { summary: 'Stopped by you. What was built so far is still in the folder' }), fell(stopped, { summary: 'The page is there. Codex was stopped by you' })]).toEqual([false, true, false])
   })
 })
 

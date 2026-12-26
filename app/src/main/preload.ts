@@ -3,14 +3,14 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 
-type Provider = 'codex' | 'gemini'
+type Provider = 'codex' | 'gemini' | 'claude'
 
 const call =
   (channel: string) =>
   (...args: unknown[]) =>
     ipcRenderer.invoke(channel, ...args)
 
-const EVENTS = new Set(['state', 'lines', 'runs', 'project', 'companion', 'companion-row', 'flow', 'tabs', 'ask', 'notice', 'roof'])
+const EVENTS = new Set(['state', 'lines', 'runs', 'project', 'companion', 'companion-row', 'flow', 'tabs', 'ask', 'notice', 'roof', 'building'])
 
 contextBridge.exposeInMainWorld('bridge', {
   state: call('state'),
@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('bridge', {
   answerGate: (gate: string, answer: string, text?: string, t0?: number) => ipcRenderer.invoke('answerGate', gate, answer, text, t0),
   setPaused: (paused: boolean, flow?: string) => ipcRenderer.invoke('setPaused', paused, flow),
   steer: (text: string) => ipcRenderer.invoke('steer', text),
+  takeBack: (id: string) => ipcRenderer.invoke('takeBack', id),
   setTheme: (theme: string) => ipcRenderer.invoke('setTheme', theme),
   showFlow: (id: string | null) => ipcRenderer.invoke('showFlow', id),
   pickFolder: call('pickFolder'),
@@ -45,11 +46,13 @@ contextBridge.exposeInMainWorld('bridge', {
   paneToggle: call('paneToggle'),
   companionOpen: call('companionOpen'),
   deckNext: call('deckNext'),
+  setLead: (lead: string) => ipcRenderer.invoke('setLead', lead),
+  stopLead: (flow: string) => ipcRenderer.invoke('stopLead', flow),
   setWorkflow: (workflow: unknown) => ipcRenderer.invoke('setWorkflow', workflow),
   resetWorkflow: call('resetWorkflow'),
   town: call('town'),
   usePlan: (name: string) => ipcRenderer.invoke('usePlan', name),
-  savePlan: (name: string) => ipcRenderer.invoke('savePlan', name),
+  savePlan: (name: string, steps?: unknown) => ipcRenderer.invoke('savePlan', name, steps),
   removePlan: (name: string) => ipcRenderer.invoke('removePlan', name),
   shape: (who: string, wish: string) => ipcRenderer.invoke('shape', who, wish),
   shapeStop: call('shapeStop'),

@@ -4,6 +4,7 @@ export function newThreads(): Threads {
   return {
     codex: { session: null, generation: 0, runningId: null },
     gemini: { session: null, generation: 0, runningId: null },
+    claude: { session: null, generation: 0, runningId: null },
   }
 }
 

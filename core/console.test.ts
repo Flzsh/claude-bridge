@@ -2,6 +2,7 @@ import { describe as group, expect, test } from 'claude-code/testing'
 
 import {
   bashPath,
+  bashWords,
   consoleBrief,
   logEntry,
   NEW_CONSOLE,
@@ -102,6 +103,13 @@ group('console helpers', () => {
   test('Windows paths get forward slashes for bash', () => {
     expect(bashPath('C:\\Users\\me\\x.md')).toBe('C:/Users/me/x.md')
   })
+
+  test('a word Git Bash would take apart is quoted for it, others stay as they are', () => {
+    const usual = ['C:/a b/flow.sh', 'answer', '--text', "it's fine", 'C:/x.md']
+    expect(bashWords(usual)).toBe(usual)
+    expect(bashWords(["C:/Users/O'Brien/flow.sh", 'check'])).toEqual(['-c', `exec "$BASH" 'C:/Users/O'\\''Brien/flow.sh' 'check'`])
+    expect(bashWords(['--text', '第一行\n第二行'])).toEqual(['-c', `exec "$BASH" '--text' '第一行\n第二行'`])
+  })
 })
 
 group('console shared project', () => {
@@ -200,6 +208,8 @@ group('workflow sizes', () => {
 
   test('a project records its size; one without a size is large', () => {
     expect(projectSize(projectTemplate('X', '2026-11-24', 'medium'))).toBe('medium')
+    expect(projectTemplate('X', '2026-11-24', 'medium', 'codex')).toMatch(/- Codex \(lead\)[^]*- Claude: [^]*- Gemini: /)
+    expect(projectTemplate('X', '2026-11-24', 'medium', 'codex')).not.toMatch(/- Codex: /)
     expect(projectSize('# Project: old\n\n## Stage\n\n- build\n')).toBe('large')
   })
 

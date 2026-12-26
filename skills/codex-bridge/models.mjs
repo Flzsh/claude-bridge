@@ -74,6 +74,9 @@ function onPath(name) {
   return ''
 }
 
+/** How long a tool may take, in ms (the tests are in a hurry). */
+const PATIENCE = 20_000 * (Number(process.env.BRIDGE_ASK_WAIT) || 1)
+
 /** What a tool prints, or '' when it is missing, fails or takes too long. */
 function ask(bin, words, env) {
   if (!bin) return Promise.resolve('')
@@ -85,7 +88,11 @@ function ask(bin, words, env) {
     const line = () => [bin, ...words].map(word => `"${word.replace(/"/g, '\\"')}"`).join(' ')
     const child = shell ? spawn(line(), { ...options, shell }) : spawn(bin, words, options)
     const parts = []
-    const timer = setTimeout(() => child.kill(), 20_000)
+    const timer = setTimeout(() => {
+      // a .cmd is only the shell around the program: ended alone, it would leave the program running and this waiting for it
+      if (shell) spawn(join(process.env.SystemRoot ?? 'C:/Windows', 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      else child.kill()
+    }, PATIENCE)
     child.stdout.on('data', part => parts.push(part))
     child.on('error', () => (clearTimeout(timer), done('')))
     child.on('close', code => (clearTimeout(timer), done(code === 0 ? Buffer.concat(parts).toString('utf8') : '')))
@@ -138,10 +145,19 @@ const listens = (host, port) => new Promise(done => {
 })
 
 const OFFICIAL = 'https://chatgpt.com/backend-api/codex'
+/** The program on this computer that a sign-in's own config sends Codex through, when it isn't running ("127.0.0.1:8317"). */
+async function deadProxy(dir) {
+  const config = await readFile(join(dir, 'config.toml'), 'utf8').catch(() => '')
+  const local = /^\s*openai_base_url\s*=\s*"(http|https):\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?(?:\/|")/m.exec(config)
+  if (!local) return ''
+  const port = Number(local[3] ?? (local[1] === 'https' ? 443 : 80))
+  return (await listens(local[2].replace(/[[\]]/g, ''), port)) ? '' : `${local[2]}:${port}`
+}
+const homeOf = name => (command === 'codex' && givenHome ? givenHome : join(home, name === 'main' ? '.codex' : `.codex-${name}`))
 let shipped // the list inside Codex itself, months old: what it prints when it can't reach its own
 async function codexModels(name) {
   if (isFresh(store.codex[name])) return store.codex[name].models
-  const dir = command === 'codex' && givenHome ? givenHome : join(home, name === 'main' ? '.codex' : `.codex-${name}`)
+  const dir = homeOf(name)
   const bin = codexBin()
   const env = { CODEX_HOME: dir }
   const own = /^https?:\/\/[\w.:/[\]-]+$/.test(process.env.CODEX_BRIDGE_BASE_URL ?? '') ? process.env.CODEX_BRIDGE_BASE_URL : ''
@@ -152,9 +168,7 @@ async function codexModels(name) {
   if (builtin) {
     // Codex sent through a program on this computer that isn't running: ask its normal address.
     // One that runs is there for a reason, and is never gone around: then the first try was only slow. Its own copy of the list goes back as it was.
-    const config = await readFile(join(dir, 'config.toml'), 'utf8').catch(() => '')
-    const local = /^\s*openai_base_url\s*=\s*"(http|https):\/\/(127\.0\.0\.1|localhost|\[::1\])(?::(\d+))?(?:\/|")/m.exec(config)
-    const isLocal = !!local && !(await listens(local[2].replace(/[[\]]/g, ''), Number(local[3] ?? (local[1] === 'https' ? 443 : 80))))
+    const isLocal = !!(await deadProxy(dir))
     const cache = join(dir, 'models_cache.json')
     const before = isLocal ? await readFile(cache).catch(() => null) : null
     const again = await ask(bin, isLocal && !own ? via(OFFICIAL) : own ? via(own) : ['debug', 'models'], env)
@@ -246,6 +260,9 @@ if (command === 'list') {
     if (better) got.note = `account "${account}" has ${said(got.found)}; ${said(better.model)} is on account "${better.name}"`
   }
   answer(got)
+  // the job itself is not sent round such a program (its owner put it there): it is told, or Codex would wait for it for ever
+  const dead = process.env.CODEX_BRIDGE_BASE_URL ? '' : await deadProxy(homeOf(account))
+  if (dead) console.log(`PROXY=${dead}`)
 } else if (command === 'gemini') answer(settle(await geminiModels(), wanted || 'newest', 'Gemini'))
 else {
   console.error('models: usage: list [--fresh] | codex <wanted> [--account <name>] [--bin <codex>] | gemini <wanted>')

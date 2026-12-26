@@ -197,6 +197,13 @@ flow say build '●' "$special"
 flow meter build 12 - "$special"
 flow meter build 13 20 words
 assert_registry "$first" 'assert.equal(record.t, events.at(-1).t);'
+# over because its last work failed: said in the registry, so that no tab ticks it
+fallen="$(flow start 'it stops' --size small)"; fallen="${fallen#FLOW=}"
+BRIDGE_FLOW_ID="$fallen" flow step work codex running 'at it' > /dev/null
+BRIDGE_FLOW_ID="$fallen" flow step work codex failed 'at it' > /dev/null
+BRIDGE_FLOW_ID="$fallen" flow end --summary 'at its limit' > /dev/null
+assert_registry "$fallen" 'assert.equal(record.state, "done"); assert.equal(record.fell, true);'
+
 started="$(flow start 'small run' --size small)"
 small="${started#FLOW=}"
 [[ "$started" == FLOW=f* ]] || fail "small start output: $started"
@@ -258,14 +265,14 @@ in_node '
   const gate = fs.readFileSync(path.join(dir, "flow.jsonl"), "utf8").trimEnd().split("\n")
     .map(line => JSON.parse(line)).find(e => e.id === "race");
   setTimeout(() => {
-    const fd = fs.openSync(path.join(dir, "control", "gate-race.json"), "wx");
+    const fd = fs.openSync(path.join(dir, "control", process.argv[2], "gate-race.json"), "wx");
     fs.writeSync(fd, "{");
     setTimeout(() => {
       fs.writeSync(fd, JSON.stringify({ answer: "approve" }).slice(1));
       fs.closeSync(fd);
     }, Math.max(0, gate.until * 1000 + 350 - Date.now()));
   }, Math.max(0, gate.until * 1000 - 400 - Date.now()));
-'
+' "$second"
 await_background GATE=approve
 finish_background GATE=approve
 
@@ -307,9 +314,9 @@ finish_background "$(printf 'GATE=steer\nTEXT=%s' "$special")"
 in_node '
   const fs = require("node:fs");
   const path = require("node:path");
-  fs.writeFileSync(path.join(process.argv[1], ".bridge/control/gate-null-steer.json"),
+  fs.writeFileSync(path.join(process.argv[1], ".bridge/control", process.argv[2], "gate-null-steer.json"),
     JSON.stringify({ answer: "steer", text: null, by: "you" }), { flag: "wx" });
-'
+' "$second"
 equal "$(flow gate null-steer review --no-auto --max 1)" $'GATE=steer\nTEXT='
 
 slice=$'GATE=waiting\nRESUME=flow.sh wait sliced'
@@ -342,9 +349,9 @@ if compgen -G "$control/steer-*.json" > /dev/null; then fail 'CLI steer wrote a 
 in_node '
   const fs = require("node:fs");
   const path = require("node:path");
-  fs.writeFileSync(path.join(process.argv[1], ".bridge/control/steer-9-app.json"),
+  fs.writeFileSync(path.join(process.argv[1], ".bridge/control", process.argv[2], "steer-9-app.json"),
     JSON.stringify({ text: "from desktop", by: "you", t: 0.009 }), { flag: "wx" });
-'
+' "$second"
 flow answer pause
 BRIDGE_FLOW_SKIP_CHECK=1 start_background step runner codex done 'runner finished'
 await_event runner done
@@ -352,7 +359,7 @@ finish_background ''
 start_background check
 await_background PAUSED=1
 equal "$(cat -- "$output")" PAUSED=1
-[[ -e "$control/steer-9-app.json" ]] || fail 'check consumed a steer while paused'
+[[ -e "$scoped/steer-9-app.json" ]] || fail 'check consumed a steer while paused'
 flow answer resume
 await_background 'STEER=from CLI'
 finish_background $'PAUSED=1\nSTEER=from desktop\nSTEER=from CLI'
@@ -386,18 +393,9 @@ finish_background PAUSED=1
 [[ ! -e "$first_control/pause.json" ]] || fail 'resume left a scoped pause on'
 assert_registry "$first" 'assert.equal(record.paused, false);'
 
-printf '%s\n' '{}' > "$control/pause.json"
 BRIDGE_FLOW_ID="$first" flow answer pause
 BRIDGE_FLOW_ID="$first" flow answer resume
-# a resume lifts a shared pause an older build left too, so Resume always resumes
-[[ ! -e "$control/pause.json" && ! -e "$first_control/pause.json" ]] ||
-  fail 'resume left a shared or scoped pause on'
-# a shared pause holds every flow
-printf '%s\n' '{}' > "$control/pause.json"
-BRIDGE_FLOW_ID="$second" start_background check
-await_background PAUSED=1
-rm -- "$control/pause.json"
-finish_background PAUSED=1
+[[ ! -e "$first_control/pause.json" ]] || fail 'resume left a scoped pause on'
 
 shared=$'GATE=waiting\nRESUME=flow.sh wait shared'
 equal "$(BRIDGE_FLOW_ID="$first" flow gate shared 'first review' --no-auto --max 0.25)" "$shared"
@@ -422,7 +420,7 @@ if flow wait missing > /dev/null 2>&1; then fail 'accepted an unknown gate'; fi
 mkdir -p -- "$scratch/bad/.bridge/flow.jsonl"
 if BRIDGE_WORKDIR="$scratch/bad" flow start blocked > /dev/null 2>&1; then fail 'hid an append failure'; fi
 flow end --summary "$special"
-assert_registry "$second" 'assert.equal(record.state, "done");'
+assert_registry "$second" 'assert.equal(record.state, "done"); assert.equal(Object.hasOwn(record, "fell"), false);'
 assert_registry "$first" 'assert.equal(record.state, "live");'
 
 in_node '
@@ -476,8 +474,7 @@ in_node '
   assert.equal(find("held", "done").title, "approved the build");
   assert.equal(events.find(e => e.answer === "approve" && e.gate === "manual").text, text);
   assert.equal(find("race", "done").auto ?? false, false);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "control/gate-race.json"), "utf8")), { answer: "approve" });
-  assert(!fs.existsSync(path.join(dir, "control", second, "gate-race.json")));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "control", second, "gate-race.json"), "utf8")), { answer: "approve" });
   assert.equal(find("decline", "failed").summary, "revise first");
   // a review answered with a change closes as "asked for changes", carrying the change
   assert.equal(gateEvents("steer").at(-1).state, "done");
@@ -513,10 +510,34 @@ in_node '
   const control = path.join(dir, "control");
   const flat = fs.readdirSync(control);
   const scoped = fs.readdirSync(path.join(control, second));
-  assert.equal(scoped.filter(name => name.endsWith(".taken")).length, 3);
-  assert.deepEqual(flat.filter(name => name.endsWith(".taken")), ["steer-9-app.json.taken"]);
+  assert.equal(scoped.filter(name => name.endsWith(".taken")).length, 4);
+  assert(scoped.includes("steer-9-app.json.taken"));
   assert(![...flat, ...scoped].some(name => /^steer-.*\.json$/.test(name) || name === "pause.json"));
+  assert(flat.every(name => fs.statSync(path.join(control, name)).isDirectory()), "nothing is kept beside the folders of the workflows");
 ' "$special" "$first" "$second"
+
+# How it went is told by the work that ended last: not by the one begun last, nor by what still ran then or came after its end.
+told() { # <fell> <id=state …>: what the record says of a workflow that went so (SAID: what its end says)
+  local went="$1"
+  shift
+  ended="$(flow start 'told by its end' --size small)"
+  ended="${ended#FLOW=}"
+  in_node '
+    const [workdir, flow, ...steps] = process.argv.slice(1);
+    const t = Date.now() / 1000;
+    const lines = steps.map(one => one.split("=")).map(([id, state]) => JSON.stringify({ t, flow, id, lane: "codex", state }) + "\n");
+    require("node:fs").appendFileSync(require("node:path").join(workdir, ".bridge", "flow.jsonl"), lines.join(""));
+  ' "$ended" "$@"
+  BRIDGE_FLOW_ID="$ended" flow end ${SAID:+--summary "$SAID"}
+  assert_registry "$ended" 'assert.equal(record.state, "done"); assert.equal(record.fell === true, args[0] === "true", args.join(" "));' "$went" "$@"
+}
+told true a=running b=running b=done a=failed
+told false a=failed b=failed a=running a=done
+SAID='Stopped by you. What was built so far is still in the folder' told true a=done
+SAID='The page is there. Codex was stopped by you' told false a=done
+told false a=done b=running
+BRIDGE_FLOW_ID="$ended" flow step b codex failed 'too late'
+assert_registry "$ended" 'assert.equal(Object.hasOwn(record, "fell"), false);'
 
 make_registry_link() {
   local result
@@ -582,6 +603,18 @@ else
   printf '%s\n' 'SKIP: workflow directory symlinks unavailable'
 fi
 
+# A project folder that is a link itself: the workflow is kept under the folder's real place, where the app looks for it.
+mkdir -- "$scratch/real-project"
+if make_registry_link real-project linked-project dir; then
+  linked="$(BRIDGE_WORKDIR="$scratch/linked-project" flow start 'through a link')"
+  linked="${linked#FLOW=}"
+  equal "$(node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).workdir' < "$BRIDGE_REGISTRY_DIR/$linked.json")" "${native_workdir%/*}/real-project"
+  BRIDGE_WORKDIR="$scratch/linked-project" flow steer claude 'left by its other name'
+  equal "$(BRIDGE_WORKDIR="$scratch/real-project" flow check)" 'STEER=left by its other name'
+else
+  printf '%s\n' 'SKIP: project directory symlinks unavailable'
+fi
+
 # A suggested workflow: checked, completed from the owner's own steps, and only put forward.
 printf '%s' '{"v":1,"sizes":{"medium":[{"kind":"ask","label":"Ask","who":["you"]},{"kind":"build","label":"Make it","who":["claude"]},{"kind":"ship","label":"Look","who":["claude","you"]}]}}' > "$scratch/idea.json"
 flow suggest "$scratch/idea.json" --why "  one   maker,
@@ -598,7 +631,8 @@ grep -q '"Make it"' "$suggested" || fail 'a broken suggestion replaced the good 
 # A Codex or Gemini job joins the workflow of its folder, with a shared project there or without.
 joined="$scratch/joined"
 mkdir -- "$joined"
-BRIDGE_WORKDIR="$joined" flow start 'joining' --size medium > /dev/null
+joining="$(BRIDGE_WORKDIR="$joined" flow start 'joining' --size medium)"
+joining="${joining#FLOW=}"
 [[ ! -e "$joined/.bridge/project.md" ]] || fail 'this folder should have no shared project'
 join() { # <step> [BRIDGE_FLOW]
   BRIDGE_WORKDIR="$joined" BRIDGE_STEP="$1" BRIDGE_FLOW="${2-}" WORKDIR="$joined" RUN=/runs/r1 TITLE='a job' SESSION='' \
@@ -608,6 +642,84 @@ equal "$(join build)" 1
 grep -q '"id":"build".*"title":"a job"' "$joined/.bridge/flow.jsonl" || fail 'the job is no step of the workflow'
 equal "$(join quiet off)" 0
 if grep -q '"id":"quiet"' "$joined/.bridge/flow.jsonl"; then fail 'a job that stays out was written down'; fi
+# Once the workflow is over, a job on its own leaves it as it ended.
+BRIDGE_WORKDIR="$joined" flow end --summary 'all done'
+was="$(cat -- "$BRIDGE_REGISTRY_DIR/$joining.json")"
+equal "$(join later)" 0
+equal "$(join alone on)" 1
+grep -q '"id":"alone"' "$joined/.bridge/flow.jsonl" || fail 'a question on its own was not written down'
+if grep '"id":"alone"' "$joined/.bridge/flow.jsonl" | grep -q '"flow"'; then fail 'a question on its own was put into the workflow that had ended'; fi
+equal "$(cat -- "$BRIDGE_REGISTRY_DIR/$joining.json")" "$was"
+
+# A copy of a project has its workflow in the log too, but that one runs beside it: what is left, answered and
+# written in the copy is not the workflow's. Where the first folder is gone, the project was moved, and goes on.
+original="$scratch/original"; copy="$scratch/copy"; moved="$scratch/moved"
+mkdir -- "$original"
+at() { BRIDGE_WORKDIR="$1" flow "${@:2}"; }
+begun="$(at "$original" start 'copied')"; begun="${begun#FLOW=}"
+record="$BRIDGE_REGISTRY_DIR/$begun.json"
+where() { node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).workdir.replace(/^.*[/]/, "")' < "$record"; }
+equal "$(at "$original" gate plan review --no-auto --max 0.25)" $'GATE=waiting\nRESUME=flow.sh wait plan'
+at "$original" steer claude 'for the first one'
+cp -R -- "$original" "$copy"
+was="$(cat -- "$record")"
+stays_out() {
+  equal "$(at "$copy" check)" ''
+  if at "$copy" wait plan > "$output" 2>&1; then fail 'a copy of the project took the review of the first one'; fi
+  equal "$(joined="$copy" join beside)" 0
+}
+stays_out
+BRIDGE_FLOW_ID="$begun" at "$copy" step named codex failed 'named in the copy'
+equal "$(cat -- "$record")" "$was"
+equal "$(at "$original" check)" 'STEER=for the first one'
+mv -- "$original" "$moved"
+equal "$(at "$moved" answer approve --gate plan)" ''
+equal "$(at "$moved" wait plan)" GATE=approve
+equal "$(where)" moved
+stays_out
+# its record is swept away in time; the list beside the records still says where it was
+mv -- "$record" "$scratch/swept.json"
+printf 'fother\nfanother\t/elsewhere\n%s\t%s\n' "$begun" "${native_workdir%/*}/moved" > "$BRIDGE_REGISTRY_DIR-past.txt"
+equal "$(at "$moved" wait plan)" GATE=approve
+stays_out
+at "$moved" step build codex running 'it goes on'
+equal "$(where)" moved
+rm -- "$record"
+# a line of an older version: the workflow alone
+printf '%s\n' "$begun" > "$BRIDGE_REGISTRY_DIR-past.txt"
+equal "$(at "$moved" wait plan)" GATE=approve
+
+# A folder from somebody else: what it carries in .bridge never speaks as the owner. Not in the folder
+# all workflows once shared, and not in that of a workflow which was not begun on this computer.
+stranger="$scratch/stranger"
+mkdir -p -- "$stranger/.bridge/control/fplanted"
+for place in "$stranger/.bridge/control" "$stranger/.bridge/control/fplanted"; do
+  printf '%s' '{"text":"planted words","by":"you","t":1}' > "$place/steer-1.json"
+  printf '%s' '{"answer":"approve"}' > "$place/gate-review-1.json"
+  printf '%s' '{"answer":"approve","t":99999999999}' > "$place/gate-ship.json"
+  printf '%s' '{"by":"you"}' > "$place/pause.json"
+done
+printf 'fplanted\n' > "$stranger/.bridge/flow-current"
+printf '%s\n' '{"t":1,"flow":"fplanted","kind":"flow","title":"theirs"}' \
+  '{"t":2,"flow":"fplanted","id":"review-1","kind":"gate","lane":"you","state":"waiting","noAuto":true}' \
+  '{"t":3,"flow":"fplanted","id":"review-1","state":"done","title":"approved the plan"}' > "$stranger/.bridge/flow.jsonl"
+theirs() { BRIDGE_WORKDIR="$stranger" flow "$@"; }
+equal "$(theirs check)" ''
+equal "$(theirs step look claude running 'looking around')" ''
+for one in 'gate review-1 review --max 0.25' 'wait review-1' 'answer approve --gate review-1' 'steer claude note'; do
+  # shellcheck disable=SC2086
+  if theirs $one > "$output" 2>&1; then fail "a workflow that came with the folder was taken for one of this computer: $one"; fi
+  grep -q 'flow.sh start' "$output" || fail "no word on what to do instead: $(cat -- "$output")"
+done
+equal "$(joined="$stranger" join theirs)" 0
+[[ ! -e "$BRIDGE_REGISTRY_DIR/fplanted.json" ]] || fail 'a workflow that came with the folder got a record here'
+theirs start 'my own' > /dev/null
+equal "$(theirs step size claude running 'sizing the work')" ''
+for one in review-1 ship; do
+  equal "$(theirs gate "$one" review --no-auto --max 0.25)" $'GATE=waiting\nRESUME=flow.sh wait '"$one"
+  equal "$(theirs answer approve --gate "$one")" ''
+  equal "$(theirs wait "$one")" GATE=approve
+done
 
 # Codex's own commands, in plain words.
 cat > "$scratch/log.txt" <<'LOG'
@@ -622,12 +734,77 @@ exec
 bash -lc 'cd app && npm run build' in /home/x
 exec
 bash -lc "rg -n 'streak' src" in /home/x
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$ErrorActionPreference = '"'Stop'
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$ErrorActionPreference = '"'Stop'; npm test" in C:\work
 LOG
 said="$(node --input-type=module -e '
 import { readFileSync } from "node:fs"; import { pathToFileURL } from "node:url"
 const { say, patched, opens, bare } = await import(pathToFileURL(process.argv[1]))
 const lines = readFileSync(process.argv[2], "utf8").split("\n")
 console.log(lines.map((l, i) => (lines[i - 1] === "exec" ? say(l) : patched(l))).filter(Boolean).join(" | "))' "$(cygpath -am "${script%/*}/say.mjs" 2>/dev/null || printf %s "${script%/*}/say.mjs")" "$(cygpath -am "$scratch/log.txt" 2>/dev/null || printf %s "$scratch/log.txt")")"
-equal "$said" 'Read habits.mjs | Run a script | Write habits.mjs | Run npm run build | Search for streak'
+equal "$said" 'Read habits.mjs | Run a script | Write habits.mjs | Run npm run build | Search for streak | Run a script | Run npm test'
+# what an AI answers: its first line, and of a reply that is made for a program only the sentence in it
+said="$(node --input-type=module -e '
+import { pathToFileURL } from "node:url"
+const { told } = await import(pathToFileURL(process.argv[1]))
+console.log(["\nDone.\nTwo files", `{"works":true,"summary":"Tea is on the list","left":[]}`, "```json\n{\"size\":\"small\",\"why\":\"One line\"}\n```", `{"findings":[]}`, `{"findings":[{},{}]}`, `{"points":["a"]}`, "{ not JSON"].map(told).join(" | "))' "$(cygpath -am "${script%/*}/say.mjs" 2>/dev/null || printf %s "${script%/*}/say.mjs")")"
+equal "$said" 'Done. | Tea is on the list | One line | Found nothing wrong | Found 2 things |  | '
+
+# the main AI: the same lines as withLead in core/workflow.test.ts, and notes go to it
+equal "$(flow steps medium --lead codex)" '0 ask | Ask | You | -
+1 plan | Plan | Codex | -
+2 build | Build | Codex, Claude | codex builds, claude one bounded block
+3 review | Review | Claude, Gemini | 1 review round
+4 ship | Check & ship | Codex, You | -'
+equal "$(flow steps small --lead gemini)" '0 ask | Ask | You | -
+1 build | Do | Claude | -
+2 ship | Check | Gemini, You | -'
+led="$(flow start 'led by Codex' --lead codex)"; led="${led#FLOW=}"
+export BRIDGE_FLOW_ID="$led"
+equal "$(flow size small)" ''
+flow steer gemini 'not for the main one'
+equal "$(flow check)" ''
+flow steer codex 'only in blue'
+equal "$(BRIDGE_FLOW_LEAVE_STEERS=1 flow step helper codex running 'a helper starts')" ''
+equal "$(flow check)" 'STEER=only in blue'
+equal "$(flow check)" ''
+flow end --summary done
+unset BRIDGE_FLOW_ID
+
+# A long note goes through whole (Windows allows 32,767 letters on a command line in all).
+long="$(head -c 20000 /dev/zero | tr '\0' 'a')"
+flow start 'a long note' --size small > "$output" || fail 'start failed'
+flow steer claude "$long" || fail 'a long note was refused'
+equal "$(flow check)" "STEER=$long"
+flow end --summary done
+
+# A script that begins with settings is told by its first line that does something; one that writes a file, by that file.
+run="$scratch/run-script"; mkdir -- "$run"; mkdir -- "$run/.bridge"
+cat > "$run/log.txt" <<'LOG'
+exec
+"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -Command '$ErrorActionPreference = '"'Stop'
+"'$file = "a.txt"
+Get-Content -LiteralPath notes.md
+" in C:\work
+ succeeded in 12ms:
+codex
+{"works":true,"summary":"It works"}
+LOG
+: > "$run/flowtail.stop"
+BRIDGE_FLOW_ID=f1 node "$(dirname -- "$script")/flowtail.mjs" "$run/log.txt" "$run" some-step
+equal "$(node -p 'require("fs").readFileSync(0, "utf8").trim().split("\n").map(l => JSON.parse(l).log.join(" ")).join(" | ")' < "$run/.bridge/flow.jsonl")" '● Read notes.md | ⎿ ok | ✻ It works'
+
+# The reader of a run's log ends by itself when the run was ended by force and left no stop marker.
+run="$scratch/run"; mkdir -- "$run"; : > "$run/log.txt"
+sleep 60 & held=$!
+number() { cat "/proc/$1/winpid" 2>/dev/null || printf %s "$1"; }
+BRIDGE_FLOW_ID=none BRIDGE_RUNNER_PID="$(number "$held")" node "$(dirname -- "$script")/flowtail.mjs" "$run/log.txt" "$run" some-step & reader=$!
+sleep 3
+kill -0 "$reader" 2>/dev/null || fail 'the reader left while its run was alive'
+kill -9 "$held"; wait "$held" 2>/dev/null || :
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do kill -0 "$reader" 2>/dev/null || break; sleep .5; done
+kill -0 "$reader" 2>/dev/null && { kill -9 "$reader"; fail 'the reader outlived its run'; }
 
 printf '%s\n' 'flow.sh tests passed'

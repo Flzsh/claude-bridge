@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { bashPath, consoleBrief, parseRunOutput } from '../../../core/console'
+import { bashPath, bashWords, consoleBrief, parseRunOutput } from '../../../core/console'
 import type { RunResult, StartRun } from './contracts'
 
 const windows = process.platform === 'win32'
@@ -69,10 +69,11 @@ while read -r pid ppid group winpid rest; do
 done <<< "$processes"
 `
 
-async function stopTree(pid: number, bash: string, script: string, brief: string) {
+/** Ends a script started as `bash <script> <folder> <brief> …` with all that it started. */
+export async function stopTree(pid: number, bash: string, script: string, brief: string) {
   if (!windows) return stopPosixGroup(pid)
   const pids = new Set([pid])
-  const args = ['-c', windowsRunPids, 'bridge-stop', bashPath(script), bashPath(brief)]
+  const args = bashWords(['-c', windowsRunPids, 'bridge-stop', bashPath(script), bashPath(brief)])
   const output = await runUtility(bash, args).catch(() => '')
   for (const entry of output.trim().split(/\s+/)) {
     if (/^[1-9][0-9]*$/.test(entry)) pids.add(Number(entry))
@@ -93,16 +94,16 @@ export const startRun: StartRun = (request, { paths, bash }) => {
   const id = `${Date.now()}-${randomUUID()}`
   const brief = join(paths.briefsDir, `brief-${id}.md`)
   const codex = request.provider === 'codex'
-  const script = join(paths.scriptsDir, codex ? 'pyr.sh' : 'agy.sh')
+  const script = join(paths.scriptsDir, { codex: 'pyr.sh', gemini: 'agy.sh', claude: 'claude.sh' }[request.provider])
   // Extra variables join the run to the flow (BRIDGE_STEP and friends); only BRIDGE_* names pass.
   const extra = Object.fromEntries(Object.entries(request.env ?? {}).filter(([key]) => /^BRIDGE_[A-Z_]+$/.test(key)))
   const env: NodeJS.ProcessEnv = { ...process.env, ...extra, BRIDGE_ORIGIN: 'app' }
-  if (request.effort) env[codex ? 'CODEX_BRIDGE_EFFORT' : 'AGY_EFFORT'] = request.effort
+  if (request.effort) env[{ codex: 'CODEX_BRIDGE_EFFORT', gemini: 'AGY_EFFORT', claude: 'CLAUDE_BRIDGE_EFFORT' }[request.provider]] = request.effort
   if (codex) {
     if (request.model !== undefined) env.CODEX_BRIDGE_MODEL = request.model
     env.CODEX_BRIDGE_RESUME = request.session ?? ''
   } else {
-    env.AGY_CONVERSATION = request.session ?? ''
+    env[request.provider === 'claude' ? 'CLAUDE_BRIDGE_RESUME' : 'AGY_CONVERSATION'] = request.session ?? ''
   }
 
   let child: ChildProcess | undefined
@@ -132,7 +133,7 @@ export const startRun: StartRun = (request, { paths, bash }) => {
       }
       if (!stopped) {
         const filenames = [script, request.workdir, brief]
-        const args = [...(windows ? filenames.map(bashPath) : filenames), request.mode]
+        const args = bashWords([...(windows ? filenames.map(bashPath) : filenames), request.mode])
         const scriptProcess = spawn(bash, args, {
           env, shell: false, windowsHide: true, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'],
         })

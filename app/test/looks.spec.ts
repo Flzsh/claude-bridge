@@ -8,7 +8,7 @@ import { test } from 'node:test'
 const root = join(import.meta.dirname, '..')
 const read = (...files: string[]) => files.map(file => readFileSync(join(root, 'src', 'renderer', file), 'utf8')).join('\n')
 const LOOKS = {
-  building: read('house/view.ts', 'house/cards.ts', 'house/scene.ts'),
+  building: read('house/view.ts', 'house/cards.ts', 'house/scene.ts', 'house/paper.ts', 'house/signs.ts'),
   terminal: read('flow/cli.ts', 'flow/tabs.ts', 'flow/steps.ts', 'flow/term.ts'),
   drawn: read('flow/drawn.ts', 'flow/tabs.ts', 'flow/steps.ts'),
 }

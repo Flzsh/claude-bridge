@@ -54,6 +54,24 @@ describe('cast', () => {
     expect(yes.floors.map(f => f.who)).toEqual(['you'])
     expect(yes.cues[0]?.act).toBe('you say yes')
   })
+  test('the review comes from the main AI, whichever it is', () => {
+    const wait = flow(step(1, 'g', 'you', 'waiting', { kind: 'gate' }))
+    for (const [lead, girl] of [['codex', 'gpt'], ['gemini', 'gemini'], [undefined, 'claude']] as const) {
+      const cast = castOf({ ...scene(wait), ...(lead ? { lead } : {}) })
+      expect(cast.asks?.who).toBe(girl)
+      expect(cast.on).toEqual([girl])
+      expect(cast.roles[girl].act).toBe('waits for you')
+    }
+    const left = flow(step(1, 'g', 'you', 'waiting', { kind: 'gate' }), step(5, 'g', 'you', 'done', { auto: true }))
+    expect(castOf({ ...scene(left), lead: 'codex' }).cues[0]).toMatchObject({ who: 'gpt', act: 'goes on' })
+  })
+  test('a running job shows its model\'s own stars, once', () => {
+    const job = (model: string) => ({ id: 'j', provider: 'codex', model, title: 'x', state: 'running', seconds: 5, endedAgo: null }) as unknown as Scene['runs'][number]
+    const acts = (model: string) => castOf({ ...scene(flow()), runs: [job(model)] }).cues.map(one => one.act)
+    const all = ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-terra', 'gpt-6.2-luna'].map(acts)
+    for (const one of all) expect(one.length).toBe(1)
+    expect(new Set(all.flat()).size).toBe(4)
+  })
   test('nobody answered: the work goes on, but it is not the owner\'s floor', () => {
     const cast = castOf(scene(flow(step(1, 'g', 'you', 'waiting', { kind: 'gate' }), step(5, 'g', 'you', 'done', { auto: true }))))
     expect(cast.floors).toEqual([])
@@ -68,6 +86,24 @@ describe('cast', () => {
     const cast = castOf(scene(flow(step(1, 'b', 'codex', 'running'), step(3, 'b', 'codex', 'done'), step(4, 'r', 'gemini', 'running'), step(6, 'r', 'gemini', 'done')), { over: true, overAt: 7 }))
     expect(cast.cues.filter(c => c.act === 'all done').map(c => c.who).sort()).toEqual(['gemini', 'gpt'])
     expect(cast.on).toEqual([])
+  })
+  test('the end after work that failed: nobody cheers', () => {
+    const cast = castOf(scene(flow(step(1, 'b', 'codex', 'running'), step(3, 'b', 'codex', 'done'), step(4, 'r', 'gemini', 'running'), step(6, 'r', 'gemini', 'failed')), { over: true, overAt: 7 }))
+    expect(cast.cues.filter(c => c.act === 'all done')).toEqual([])
+    // nor when you stopped it, though all went well until then
+    const stopped = castOf(scene(flow(step(1, 'b', 'codex', 'running'), step(3, 'b', 'codex', 'done')), { over: true, overAt: 7, end: { summary: 'Stopped by you. What was built so far is still in the folder' } }))
+    expect(stopped.cues.filter(c => c.act === 'all done')).toEqual([])
+  })
+  test('a question asked after the end is work too, until it is answered', () => {
+    const done = [step(1, 'b', 'codex', 'running'), step(3, 'b', 'codex', 'done')]
+    const asked = step(90, 'q', 'gemini', 'running', { title: 'look at the wording', run: 'r2' })
+    const run = job({ id: 'r2', provider: 'gemini', title: 'look at the wording' })
+    const cast = castOf(scene(flow(...done, asked), { over: true, overAt: 7, runs: [run] }))
+    expect(cast.on).toEqual(['gemini'])
+    expect(cast.roles.gemini.act).toBe('writes the copy')
+    // a step that nobody closed, with no run behind it, is not work
+    expect(castOf(scene(flow(...done, asked), { over: true, overAt: 7 })).on).toEqual([])
+    expect(castOf(scene(flow(...done, asked, step(99, 'q', 'gemini', 'done')), { over: true, overAt: 7, runs: [job({ id: 'r2', provider: 'gemini', state: 'done', endedAgo: 1 })] })).on).toEqual([])
   })
   test('a run with no workflow, and Claude busy in the chat', () => {
     const cast = castOf(scene(new Map(), { runs: [job({})], claude: { state: 'thinking', detail: '', since: 95 } }))

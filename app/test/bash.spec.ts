@@ -34,6 +34,15 @@ test('Windows picks the first existing candidate in priority order', () => {
   }
 })
 
+test('Windows finds a Git installed for one person, on another drive, or seen from inside Git Bash', () => {
+  const env = { ProgramFiles: 'E:\\Program Files', LOCALAPPDATA: 'C:\\Users\\Zoë 张\\AppData\\Local' }
+  for (const path of ['E:/Program Files/Git/bin/bash.exe', 'C:/Users/Zoë 张/AppData/Local/Programs/Git/bin/bash.exe']) {
+    assert.deepEqual(findBash(fakeLookup('win32', [path], env)), { path })
+  }
+  const inside = fakeLookup('win32', [bashBesideGit], {}, { git: 'D:\\Portable Git\\mingw64\\bin\\git.exe' })
+  assert.deepEqual(findBash(inside), { path: bashBesideGit })
+})
+
 test('Windows finds bash next to Git when PATH already points at its bin directory', () => {
   const lookup = fakeLookup('win32', [bashBesideGit], {}, { git: 'D:/Portable Git/bin/GIT.EXE' })
   assert.deepEqual(findBash(lookup), { path: bashBesideGit })

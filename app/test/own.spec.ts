@@ -27,6 +27,7 @@ async function fixture(t: TestContext, file?: string) {
     current: () => current,
     put: async one => void (current = one),
     run: () => ({ error: 'none here' }),
+    claudeOpen: () => true,
     tellClaude: async () => ({}),
     changed: () => undefined,
   })

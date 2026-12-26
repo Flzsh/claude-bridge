@@ -32,6 +32,51 @@ export const JOIN: Record<number, string> = {
   [U]: '│', [D]: '│', [L]: '─', [R]: '─',
 }
 
+/** Chinese, Japanese and Korean characters and emoji fill two cells, as in any terminal. */
+const WIDE = /[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u
+const cellsOf = (ch: string): 1 | 2 => (ch > '\u10ff' && WIDE.test(ch) ? 2 : 1)
+
+/** How many cells a text takes. */
+export const cellWidth = (text: string): number => {
+  let n = 0
+  for (const ch of text) n += cellsOf(ch)
+  return n
+}
+
+/** A text cut to a number of cells, with an ellipsis when something had to go. */
+export const fit = (text: string, room: number): string => {
+  if (cellWidth(text) <= room) return text
+  let out = '', n = 0
+  for (const ch of text) {
+    n += cellsOf(ch)
+    if (n > room - 1) break
+    out += ch
+  }
+  return out.trimEnd() + '…'
+}
+
+/** Text laid into lines of a width; a word too long for one line (or a sentence without spaces) goes on in the next. */
+export const wrapCells = (text: string, width: number): string[] => {
+  const out: string[] = []
+  for (const para of text.split('\n')) {
+    let line = '', used = 0
+    for (const word of para.split(' ')) {
+      const w = cellWidth(word)
+      if (line && used + 1 + w <= width) { line += ` ${word}`; used += 1 + w; continue }
+      if (!line && w <= width) { line = word; used = w; continue }
+      if (w <= width) { out.push(line); line = word; used = w; continue }
+      if (line) { line += ' '; used += 1 }
+      for (const ch of word) {
+        const c = cellsOf(ch)
+        if (used + c > width) { out.push(line.trimEnd()); line = ''; used = 0 }
+        line += ch; used += c
+      }
+    }
+    out.push(line)
+  }
+  return out
+}
+
 export type Cell = { c: string; fg: string; bg: string | null; b: boolean; u: boolean }
 export type PutOptions = { max?: number; bg?: string | null; b?: boolean; u?: boolean }
 export type Color = string | ((index: number) => string)
@@ -128,22 +173,42 @@ export class Term {
     let i = 0
     for (const ch of text) {
       const col = x + i
-      i++
+      const wide = cellsOf(ch) === 2
+      const color = typeof fg === 'function' ? fg(i) : fg
+      i += wide ? 2 : 1
       if (col < 0) continue
-      if (col >= max) break
-      const cell = row[col]
-      if (!cell) continue
-      cell.c = ch
-      cell.fg = typeof fg === 'function' ? fg(i - 1) : fg
-      if (options.bg !== undefined) cell.bg = options.bg
-      cell.b = Boolean(options.b)
-      cell.u = Boolean(options.u)
+      if (col + (wide ? 1 : 0) >= max) break
+      // a wide character's second cell is empty: the character is drawn over both
+      for (let k = 0; k < (wide ? 2 : 1); k++) {
+        const cell = row[col + k]
+        if (!cell) continue
+        cell.c = k ? '' : ch
+        cell.fg = color
+        if (options.bg !== undefined) cell.bg = options.bg
+        cell.b = Boolean(options.b)
+        cell.u = Boolean(options.u)
+      }
     }
     return x + i
   }
 
   cell(x: number, y: number): Cell | undefined {
     return this.cells[y]?.[x]
+  }
+
+  /** Where words stand between these two rows, seen from below: every stretch of columns with something to read in one of them, in CSS pixels on the canvas. A gap of a few columns is no gap, and frames are no words. */
+  words(from: number, to: number): [number, number, number, number][] {
+    const said = (y: number, x: number) => /[^\s\u2500-\u259f]/.test(this.cells[y]?.[x]?.c ?? '')
+    const out: { x: number; to: number }[] = []
+    let top = Infinity, bottom = -1
+    for (let x = 0; x < this.cols; x++) for (let y = Math.max(0, from); y <= Math.min(to, this.rows - 1); y++) if (said(y, x)) {
+      const last = out.at(-1)
+      if (last && x - last.to < 6) last.to = x
+      else out.push({ x, to: x })
+      top = Math.min(top, y)
+      bottom = Math.max(bottom, y)
+    }
+    return out.map(one => [this.ox + one.x * this.cw, this.oy + top * this.ch, this.ox + (one.to + 1) * this.cw, this.oy + (bottom + 1) * this.ch])
   }
 
   shade(x: number, y: number, w: number, bg: string) {
@@ -206,18 +271,19 @@ export class Term {
       let font = ''
       for (let x = 0; x < this.cols; x++) {
         const cell = row[x]
-        if (!cell || (cell.c === ' ' && !cell.u)) continue
+        if (!cell || ((cell.c === ' ' || cell.c === '') && !cell.u)) continue
         const left = ox + x * cw
         if (BOX[cell.c]) { this.drawBox(cell.c, left, top, cell.fg); continue }
         if (NODE[cell.c]) { this.drawNode(cell.c, left, top, cell.fg); continue }
-        if (cell.c !== ' ') {
+        if (cell.c !== ' ' && cell.c !== '') {
           const want = `${cell.b ? 'bold ' : ''}${this.size}px ${this.fontFamily}`
           if (want !== font) { ctx.font = want; font = want }
           ctx.fillStyle = cell.fg
           const w = this.glyphWidth(cell.c, cell.b)
-          const cx = left + cw / 2, cy = top + ch / 2 + 0.5
-          if (w > cw * 1.6) {
-            const s = Math.max(cw / w, 0.72)
+          const span = cellsOf(cell.c) * cw
+          const cx = left + span / 2, cy = top + ch / 2 + 0.5
+          if (w > span * 1.02 && (span > cw || w > cw * 1.6)) {
+            const s = Math.max(span / w, 0.72)
             ctx.save(); ctx.translate(cx, cy); ctx.scale(s, s); ctx.fillText(cell.c, 0, 0); ctx.restore()
           } else ctx.fillText(cell.c, cx, cy)
         }

@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 
+import { bashPath } from '../../core/console'
 import type { RunRequest } from '../src/main/contracts'
 import { pluginPaths } from '../src/main/paths'
-import { startRun } from '../src/main/runner'
+import { startRun, stopTree } from '../src/main/runner'
 
-async function fixture(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'bridge runner '))
+// the second as in C:\Users\O'Brien: without a space, Node.js does not quote it for Git Bash
+const NAMES = ['bridge runner ', "O'Brien_[桌面]_"]
+
+async function fixture(t: TestContext, name = NAMES[0]!) {
+  const root = await mkdtemp(join(tmpdir(), name))
   t.after(() => rm(root, { recursive: true, force: true }))
   const paths = pluginPaths(root)
   await mkdir(paths.scriptsDir, { recursive: true })
@@ -29,8 +35,8 @@ async function fixture(t: TestContext) {
   return { root, request, deps: { paths, bash } }
 }
 
-test('runner parses stdout, keeps warnings separate, and deletes the brief', { timeout: 10000 }, async t => {
-  const { request, deps } = await fixture(t)
+for (const name of NAMES) test(`runner parses stdout, keeps warnings separate, and deletes the brief, in ${name}`, { timeout: 10000 }, async t => {
+  const { request, deps } = await fixture(t, name)
   await writeFile(join(deps.paths.scriptsDir, 'pyr.sh'), [
     'set -eu',
     '[[ -d "$1" && -f "$2" && $3 == read-only ]]',
@@ -79,8 +85,8 @@ test('a job says how hard to think, for either program', { timeout: 10000 }, asy
   for (const provider of ['codex', 'gemini'] as const) assert.equal((await startRun({ ...request, provider, effort: 'medium' }, deps).done).effort, 'medium')
 })
 
-test('stop waits for a sleeping child to exit and removes the brief', { timeout: 12000 }, async t => {
-  const { root, request, deps } = await fixture(t)
+for (const name of NAMES) test(`stop waits for a sleeping child to exit and removes the brief, in ${name}`, { timeout: 12000 }, async t => {
+  const { root, request, deps } = await fixture(t, name)
   const marker = join(root, 'child.pid')
   await writeFile(join(deps.paths.scriptsDir, 'pyr.sh'), [
     'sleep 30 &',
@@ -118,6 +124,22 @@ test('startup failure resolves with an error and removes the brief', async t => 
   assert.equal(result.exitCode, null)
   assert.match(result.stderr, /ENOENT/)
   assert.deepEqual(await readdir(deps.paths.briefsDir), [])
+})
+
+test('a conductor that is given up ends with all it started', { timeout: 20000 }, async t => {
+  const { root, deps } = await fixture(t)
+  const script = join(deps.paths.scriptsDir, 'lead.sh'), task = join(root, 'task.md')
+  // as the real one: node takes the script's place, and starts bash again for each step
+  await writeFile(script, 'exec node "$(dirname "$0")/lead.cjs" "$1"\n')
+  await writeFile(join(deps.paths.scriptsDir, 'lead.cjs'), 'require("node:child_process").spawnSync(process.env.SHELL_PATH, [__dirname + "/step.sh", process.argv[2]], { stdio: "ignore", windowsHide: true })\n')
+  await writeFile(join(deps.paths.scriptsDir, 'step.sh'), ': > "$1/begun"; sleep 2; : > "$1/late"\n')
+  const names = [script, root, task].map(one => (process.platform === 'win32' ? bashPath(one) : one))
+  const child = spawn(deps.bash, [...names, '--lead', 'codex'], { windowsHide: true, detached: process.platform !== 'win32', stdio: 'ignore', env: { ...process.env, SHELL_PATH: deps.bash } })
+  const there = (name: string) => access(join(root, name)).then(() => true, () => false)
+  while (!(await there('begun'))) await sleep(50)
+  await stopTree(child.pid!, child.spawnfile, script, task)
+  await sleep(2600)
+  assert.equal(await there('late'), false)
 })
 
 test('stop during brief setup prevents the process from starting', async t => {

@@ -4,7 +4,7 @@
 import type { SidebarTab } from '../types'
 
 /** One workflow as Bridge's registry (<plugin>/status/flows/<id>.json) records it. */
-export type Registered = { flow: string; workdir: string; title: string; state: 'live' | 'done'; gate: boolean; paused: boolean; t: number; t0: number; chat: string }
+export type Registered = { flow: string; workdir: string; title: string; state: 'live' | 'done'; gate: boolean; paused: boolean; t: number; t0: number; chat: string; fell?: boolean }
 
 /** A flow's id: letters, digits, dashes, dots and underscores. */
 export const FLOW_ID = /^[\w][\w.-]{0,79}$/
@@ -33,6 +33,7 @@ export function readRecord(text: string): Registered | null {
     t: record.t,
     t0: typeof record.t0 === 'number' ? record.t0 : record.t,
     chat: typeof record.chat === 'string' ? record.chat : '',
+    ...(record.fell === true ? { fell: true } : {}),
   }
 }
 
@@ -59,7 +60,7 @@ export function chooseWorkflow(
           .map((one): SidebarTab => ({
             flow: one.flow,
             title: one.title,
-            mark: one.state === 'done' ? 'done' : one.gate ? 'waiting' : one.paused ? 'paused' : 'working',
+            mark: one.state === 'done' ? (one.fell ? 'fell' : 'done') : one.gate ? 'waiting' : one.paused ? 'paused' : 'working',
             active: one.flow === flow,
           }))
       : undefined

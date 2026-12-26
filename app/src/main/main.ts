@@ -2,34 +2,36 @@
 // conversations, and the IPC the window uses. Files and processes are only
 // touched here; the window reaches them through preload.ts.
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, screen, shell } from 'electron'
 import { randomBytes } from 'node:crypto'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
 import type { Job, Provider } from '../../../types'
 import { choiceName, codexChoices, DEFAULT_CODEX, fromTyped, type Models, parseModels } from '../../../core/models'
-import { shortTitle, SIZES, type Size, STAGES } from '../../../core/console'
+import { bashPath, bashWords, shortTitle, SIZES, type Size, STAGES } from '../../../core/console'
 import { castOf } from '../../../core/cast'
 import { fold } from '../../../core/flow'
 import { isDark, skyAt } from '../../../core/sky'
 import type { DeskPatch, Papers, Roof } from '../pets/share'
-import { DEFAULT_WORKFLOW, normalizeWorkflow, parseWorkflow, type Workflow as Steps } from '../../../core/workflow'
+import { DEFAULT_WORKFLOW, type Lead, leadOf, LEADS, normalizeWorkflow, parseWorkflow, withLead, type Workflow as Steps } from '../../../core/workflow'
 import { EFFORTS, providerName } from '../../../core/jobs'
 import { buildIfStale } from '../../stale.cjs'
 import { findBash } from './bash'
-import { answerGate, flowPayload, isLive, queuePause, safeId, setPaused, steerClaude, steerStep, type FlowPayload } from './flow'
+import { electronOf, successor } from './copies'
+import { answerGate, closeGone, closeStepOf, flowPayload, isGone, isLive, queuePause, safeId, setPaused, steerLead, steerStep, stopConductor, type FlowPayload } from './flow'
 import type { Mode, Paths, RunHandle, RunResult, Threads } from './contracts'
 import { pluginPaths } from './paths'
 import { Pets } from './pets'
 import { Plans, type PlansState } from './plans'
 import { deckOrder, readRegistry, sweepRegistry, tabOrder, type Workflow } from './registry'
-import { startRun } from './runner'
+import { startRun, stopTree } from './runner'
 import {
   appendLog,
+  endGoneRuns,
   listRuns,
   readEfforts,
   readProject,
@@ -37,10 +39,18 @@ import {
   setSize,
   setStage,
   startProject,
+  tidyInbox,
   writeEffort,
+  withdrawHandoff,
   writeHandoff,
 } from './store'
 import { finish, newThreads, reserve, reset } from './threads'
+import { barOf, LEAST, spotOf, type Box } from './spot'
+import { deskNote, onWayland } from './system'
+
+// Windows looks for a program first in the folder it is started in: one that lies in a stranger's
+// project under the name of git must never be the one that runs, here or in anything started from here.
+process.env.NoDefaultCurrentDirectoryInExePath = '1'
 
 // dist/main.cjs -> app/dist -> app -> the plugin's folder.
 const PLUGIN_ROOT = resolve(__dirname, '..', '..')
@@ -48,6 +58,11 @@ const PLUGIN_ROOT = resolve(__dirname, '..', '..')
 const APP_DIR = join(__dirname, '..')
 const ICON = join(APP_DIR, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon-256.png')
 const paths: Paths = pluginPaths(PLUGIN_ROOT)
+/** There the figures and the companion bar are left out, and the window says so. */
+const WAYLAND = onWayland(process.platform, app.commandLine.getSwitchValue('ozone-platform'), process.env.XDG_SESSION_TYPE)
+// A page loads before its window shows, and Windows gave such a page only what every other program left over: with
+// the computer busy (the AIs at work, a build) the figures came seconds late, and a right click seemed to do nothing.
+app.commandLine.appendSwitch('disable-renderer-backgrounding')
 const SWEEP_MS = 2000
 const KEEP_ENTRIES = 300
 
@@ -90,6 +105,8 @@ type Config = {
   companion: 'auto' | 'always' | 'off'
   /** Where the companion bar was left (its window's top-left), or null for the default corner. */
   companionAt: { x: number; y: number } | null
+  /** Where and how large the window was left; null: the usual place (spot.ts). */
+  spot: (Box & { max?: boolean }) | null
   /** The look: the building, a terminal program, or drawn by hand. */
   theme: Theme
   /** Which looks there were when this was saved: the building came with 2 and is shown once to everyone. */
@@ -110,6 +127,7 @@ const DEFAULT_CONFIG: Config = {
   mode: 'read-only',
   companion: 'off',
   companionAt: null,
+  spot: null,
   theme: 'house',
   looks: 2,
   shownFlow: null,
@@ -158,7 +176,11 @@ let saving: Promise<void> = Promise.resolve()
 function saveConfig() {
   saving = saving.then(async () => {
     await mkdir(app.getPath('userData'), { recursive: true })
-    await writeFile(configFile(), JSON.stringify(config))
+    // whole or not at all: a crash half-way must not cost the person their settings
+    const next = `${configFile()}.new`
+    await writeFile(next, JSON.stringify(config))
+    // where the swap is refused (a scanner holds the file), the plain way is better than nothing
+    await rename(next, configFile()).catch(() => writeFile(configFile(), JSON.stringify(config)))
   }).catch(() => undefined)
 }
 
@@ -194,11 +216,12 @@ async function setWorkdir(path: string | null): Promise<{ error?: string }> {
   // A reply belongs to the folder its prompt was asked in: no switching mid-run.
   if (running.size && path !== config.workdir) return { error: 'Stop or finish the running prompt first' }
   config.workdir = path
+  realDir = null
   if (path) config.recent = [path, ...config.recent.filter(one => one !== path)].slice(0, 8)
   threads = newThreads()
   if (path) {
     const saved = config.sessions[path]
-    if (saved) threads = { codex: { ...threads.codex, session: saved.codex }, gemini: { ...threads.gemini, session: saved.gemini } }
+    if (saved) threads = { codex: { ...threads.codex, session: saved.codex }, gemini: { ...threads.gemini, session: saved.gemini }, claude: { ...threads.claude, session: saved.claude ?? null } }
   }
   saveConfig()
   rewatch()
@@ -215,8 +238,8 @@ function linesOf(provider: Provider): Line[] {
 
 /** Adds a line to `dir`'s transcript (the folder the prompt was asked in). */
 function addLine(dir: string, provider: Provider, line: NewLine) {
-  const all = (config.lines[dir] ??= { codex: [], gemini: [] })
-  const list = all[provider]
+  const all = (config.lines[dir] ??= { codex: [], gemini: [], claude: [] })
+  const list = all[provider] ?? []
   const id = (list.at(-1)?.id ?? 0) + 1
   all[provider] = [...list, { ...line, id } as Line].slice(-KEEP_ENTRIES)
   saveConfig()
@@ -225,7 +248,7 @@ function addLine(dir: string, provider: Provider, line: NewLine) {
 
 function rememberSessions(dir: string | null) {
   if (!dir) return
-  config.sessions[dir] = { codex: threads.codex.session, gemini: threads.gemini.session }
+  config.sessions[dir] = { codex: threads.codex.session, gemini: threads.gemini.session, claude: threads.claude.session }
   saveConfig()
 }
 
@@ -272,17 +295,21 @@ async function snapshot() {
     pane: paneGround,
     models: choices,
     modelNames: Object.fromEntries(choices.map(one => [one, choiceName(models, account, one)])),
-    effortChoices: { codex: [...EFFORTS.codex], gemini: [...EFFORTS.gemini] },
+    effortChoices: { codex: [...EFFORTS.codex], gemini: [...EFFORTS.gemini], claude: [...EFFORTS.claude] },
     bashError,
     delivery,
     claudeHere,
     claudeBusy,
+    able,
     workflow,
     ...plans.state(),
     pets: pets ? { prefs: pets.settings, usage: pets.counts } : null,
+    desk: !WAYLAND,
+    deskNote: petsNote(),
     threads: {
       codex: { continuing: Boolean(threads.codex.session), running: running.get('codex')?.startedAt ?? null },
       gemini: { continuing: Boolean(threads.gemini.session), running: running.get('gemini')?.startedAt ?? null },
+      claude: { continuing: Boolean(threads.claude.session), running: running.get('claude')?.startedAt ?? null },
     },
     lines: { codex: linesOf('codex'), gemini: linesOf('gemini') },
   }
@@ -318,35 +345,17 @@ function rewatch() {
   if (config.workdir) add(join(config.workdir, '.bridge'))
 }
 
-/** Hand-offs a Claude session has claimed (a .taken marker beside them), and any left an hour, are removed. */
-async function tidyInbox() {
-  let names: string[] = []
-  try {
-    names = await readdir(paths.inboxDir)
-  } catch {
-    return
-  }
-  const hourAgo = Date.now() - 60 * 60 * 1000
-  for (const name of names.filter(one => one.endsWith('.json'))) {
-    const file = join(paths.inboxDir, name)
-    const taken = names.includes(`${name}.taken`)
-    const old = await stat(file).then(info => info.mtimeMs < hourAgo, () => false)
-    if (taken || old) {
-      // The marker goes only once its hand-off is gone, so a hand-off is never offered twice.
-      const removed = await unlink(file).then(
-        () => true,
-        () => false,
-      )
-      if (taken && removed) await unlink(`${file}.taken`).catch(() => undefined)
-    }
-  }
-}
-
 async function sweep() {
   void freshModels()
-  void tidyInbox()
+  void tidyInbox(paths)
   try {
-    const runs = await listRuns(paths, now(), 40)
+    let runs = await listRuns(paths, now(), 40)
+    const gone = await endGoneRuns(paths, runs, now()).catch(() => [])
+    if (gone.length) {
+      runs = await listRuns(paths, now(), 40)
+      const folders = new Set([...registry.map(one => one.workdir), ...(config.workdir ? [config.workdir] : [])])
+      for (const folder of folders) for (const run of gone) await closeStepOf(folder, run).catch(() => undefined)
+    }
     latestRuns = runs
     const runsText = JSON.stringify(runs)
     if (runsText !== lastRunsText) {
@@ -388,6 +397,10 @@ async function sweep() {
   latestClaude = await readClaudeStatus(config.workdir)
   await followForPets().catch(() => undefined)
   pets?.look()
+  if (petsNote() !== notedOnce) {
+    notedOnce = petsNote()
+    send('state', await snapshot())
+  }
   await checkDelivery()
   const here = latestClaude?.here === true
   // this folder's Claude at work: the window shows it working between steps
@@ -441,10 +454,14 @@ const plans = new Plans({
       { paths, bash },
     )
   },
+  claudeOpen: () => claudeHere || !able?.includes('claude'),
   tellClaude: async prompt => {
     if (!config.workdir) return { error: 'Pick a folder first' }
     if (!claudeHere) return { error: 'Open Claude Code in this folder first' }
-    await track('claude-start', await writeHandoff(paths, { cwd: config.workdir, mode: 'send', text: prompt }))
+    const file = await writeHandoff(paths, { cwd: config.workdir, mode: 'send', text: prompt })
+    // a task that still waits keeps its place: what the window tells of it is about that one
+    const waits = delivery?.route === 'claude-start' && delivery.state !== 'read' && now() - delivery.at < 600
+    if (!waits) await track('claude-start', file)
     return {}
   },
   changed: () => void snapshot().then(state => send('state', state)),
@@ -490,15 +507,18 @@ let lastTabsText = ''
 const announcedElsewhere = new Set<string>()
 const foldCase = process.platform === 'win32' || process.platform === 'darwin'
 const samePath = (a: string, b: string) => (foldCase ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b))
+/** Where the folder on screen really is: it may have been picked through a link, and the registry goes by real places. */
+let realDir: string | null = null
+const onScreen = (dir: string) => [config.workdir, realDir].some(one => one !== null && samePath(one, dir))
 
-type TabMark = 'work' | 'wait' | 'pause' | 'done' | 'quiet' | 'idle'
+type TabMark = 'work' | 'wait' | 'pause' | 'done' | 'fell' | 'quiet' | 'idle'
 type TabInfo = { key: string; flow: string | null; workdir: string; title: string; folder: string; mark: TabMark; active: boolean }
 
 /** The window's tabs: every workflow by when it started, and this folder when nothing of it runs. */
 function tabsNow(): TabInfo[] {
   const dir = config.workdir
   const shown = latestFlow.flow?.id ?? null
-  const mark = (w: Workflow): TabMark => (w.gate ? 'wait' : w.paused ? 'pause' : w.state === 'done' ? 'done' : w.quiet ? 'quiet' : 'work')
+  const mark = (w: Workflow): TabMark => (w.gate ? 'wait' : w.paused ? 'pause' : w.state === 'done' ? (w.fell ? 'fell' : 'done') : w.quiet ? 'quiet' : 'work')
   const tabs: TabInfo[] = tabOrder(registry, closedTabs).map(w => ({
     key: w.flow,
     flow: w.flow,
@@ -506,7 +526,7 @@ function tabsNow(): TabInfo[] {
     title: w.title,
     folder: basename(w.workdir),
     mark: mark(w),
-    active: dir !== null && samePath(w.workdir, dir) && w.flow === shown,
+    active: onScreen(w.workdir) && w.flow === shown,
   }))
   if (dir && !tabs.some(tab => tab.active)) {
     const shownElsewhere = latestFlow.flow && !closedTabs.has(latestFlow.flow.id) && !registry.some(w => w.flow === latestFlow.flow?.id)
@@ -550,7 +570,16 @@ const seenGates = new Set<string>()
 /** Reads the registry; the deck's top card is read from its own folder for the companion. */
 async function readWorkflowsOnce() {
   const at = Date.now() / 1000
+  const dir = config.workdir
+  const real = dir && (await realpath(dir).catch(() => null))
+  if (dir === config.workdir) realDir = real
   registry = await readRegistry(REGISTRY, at)
+  for (const w of registry) {
+    // one without a chat whose program is gone (the computer was restarted) is closed, whatever folder it is in
+    if (w.state !== 'live' || !(await isGone(w.workdir, w.flow).catch(() => false))) continue
+    const { flow, events } = await flowPayload(w.workdir, w.flow)
+    if (flow?.id === w.flow) await closeGone(w.workdir, w.flow, events, REGISTRY).catch(() => undefined)
+  }
   if (at - registrySwept > 600) {
     registrySwept = at
     void sweepRegistry(REGISTRY, at).catch(() => 0)
@@ -576,14 +605,14 @@ async function readWorkflowsOnce() {
     }
     await queuePause(w.workdir, w.flow, hold).catch(() => undefined)
   }
-  if (top && !(config.workdir && samePath(top.workdir, config.workdir) && top.flow === liveFlow.flow?.id)) {
+  if (top && !(onScreen(top.workdir) && top.flow === liveFlow.flow?.id)) {
     const payload = await flowPayload(top.workdir, top.flow)
     // a flow no longer in its folder's log (the log was started afresh) is not shown in its place
     companionFlow = payload.flow?.id === top.flow ? { workdir: top.workdir, payload } : { workdir: config.workdir, payload: liveFlow }
   } else companionFlow = { workdir: config.workdir, payload: liveFlow }
   // a review waiting in another folder is announced too (this folder's are announced as they open)
   for (const w of registry) {
-    if (!w.gate || (config.workdir && samePath(w.workdir, config.workdir))) continue
+    if (!w.gate || onScreen(w.workdir)) continue
     const key = `${w.flow}|${w.gate.id}`
     if (announcedElsewhere.has(key)) continue
     announcedElsewhere.add(key)
@@ -596,7 +625,7 @@ async function readWorkflowsOnce() {
 async function selectTab(key: string): Promise<{ error?: string }> {
   const tab = tabsNow().find(one => one.key === key)
   if (!tab) return { error: 'that workflow is gone' }
-  if (!config.workdir || !samePath(tab.workdir, config.workdir)) {
+  if (!onScreen(tab.workdir)) {
     const result = await setWorkdir(tab.workdir)
     if (result.error) return result
   }
@@ -630,14 +659,13 @@ async function readClaudeStatus(workdir: string | null): Promise<ClaudeStatus | 
   } catch {
     return null
   }
-  const same = (a: string, b: string) => resolve(a).toLowerCase() === resolve(b).toLowerCase()
   let best: (ClaudeStatus & { cwd: string }) | null = null
   for (const name of names) {
     try {
       const one = JSON.parse(await readFile(join(dir, name), 'utf8')) as ClaudeStatus & { cwd: string }
       if (typeof one.t !== 'number' || !['thinking', 'tool', 'idle'].includes(one.state)) continue
-      const mine = workdir !== null && typeof one.cwd === 'string' && same(one.cwd, workdir)
-      const bestMine = best !== null && workdir !== null && same(best.cwd, workdir)
+      const mine = workdir !== null && typeof one.cwd === 'string' && samePath(one.cwd, workdir)
+      const bestMine = best !== null && workdir !== null && samePath(best.cwd, workdir)
       if (!best || (mine && !bestMine) || (mine === bestMine && one.t > best.t)) best = one
     } catch {
       // half-written: the next sweep reads it
@@ -646,7 +674,7 @@ async function readClaudeStatus(workdir: string | null): Promise<ClaudeStatus | 
   if (!best) return null
   const stale = best.state !== 'idle' && Date.now() / 1000 - best.t > 15 * 60
   // the plugin writes its status again every 30 s while the session is open
-  const here = workdir !== null && same(best.cwd, workdir) && Date.now() / 1000 - best.t < 75
+  const here = workdir !== null && samePath(best.cwd, workdir) && Date.now() / 1000 - best.t < 75
   return { state: stale ? 'idle' : best.state, detail: typeof best.detail === 'string' ? best.detail.slice(0, 120) : '', since: best.since, t: best.t, here }
 }
 
@@ -655,11 +683,13 @@ async function readClaudeStatus(workdir: string | null): Promise<ClaudeStatus | 
 /** Reads the flow and sends it on when it changed; a review that just opened is announced. */
 async function sweepFlow(dir: string) {
   const shown = config.shownFlow
-  const live = await flowPayload(dir, null)
-  const payload = shown && shown !== live.flow?.id ? await flowPayload(dir, shown) : live
+  const live = await flowPayload(dir, null, REGISTRY)
+  const payload = shown && shown !== live.flow?.id ? await flowPayload(dir, shown, REGISTRY) : live
   // The folder or the shown flow changed while this was read: it is stale.
   if (dir !== config.workdir || shown !== config.shownFlow) return
   liveFlow = live
+  // the program that ran it is gone (the computer was restarted): it is closed, and the next sweep shows that
+  if (live.conducted === 'gone' && live.flow) await closeGone(dir, live.flow.id, live.events, REGISTRY).catch(() => undefined)
   const text = JSON.stringify(payload)
   if (text !== lastFlowText) {
     const hadBridgeDir = lastFlowText !== '' && lastFlowText !== 'none'
@@ -720,7 +750,7 @@ async function writeLook(reread = true) {
   try {
     if (reread) await readPaneGround()
     await mkdir(join(PLUGIN_ROOT, 'status'), { recursive: true })
-    await writeFile(join(PLUGIN_ROOT, 'status', 'look.json'), JSON.stringify({ theme: sideLook(), pane: paneGround }))
+    await writeFile(join(PLUGIN_ROOT, 'status', 'look.json'), JSON.stringify({ theme: config.theme, pane: paneGround }))
   } catch {
     // the pane keeps its last look
   }
@@ -734,8 +764,7 @@ function applyTheme() {
   if (companion) companion.setBounds(companionHome(companionSize().height))
   if (!SHOT_DIR) void writeLook()
   if (!window) return
-  const dark = config.theme === 'cli'
-  window.setBackgroundColor(dark ? '#151413' : '#FAF9F5')
+  window.setBackgroundColor(ground())
   try {
     window.setTitleBarOverlay(titleColours())
   } catch {
@@ -748,14 +777,14 @@ function applyTheme() {
  * of their own in the flow; plain text goes to Claude: left for its next step
  * while it works through a flow, or as a new prompt when it is idle.
  */
-async function steer(raw: string): Promise<{ ok?: boolean; error?: string; route?: string }> {
+async function steer(raw: string): Promise<{ ok?: boolean; error?: string; route?: string; id?: string }> {
   const dir = config.workdir
   if (!dir) return { error: 'Pick a folder first' }
   const body = raw.trim()
   if (!body) return { error: 'Nothing to send' }
   // the flow on screen (a tab may show an older one of this folder)
   const flowId = latestFlow.flow && latestFlow.flow.state !== 'done' ? latestFlow.flow.id : null
-  const at = body.match(/^@(codex|gemini)\b\s*/i)
+  const at = body.match(/^@(codex|gemini|claude)\b\s*/i)
   if (at) {
     const who = (at[1] ?? '').toLowerCase() as Provider
     const ask = body.slice(at[0].length).trim()
@@ -775,15 +804,89 @@ async function steer(raw: string): Promise<{ ok?: boolean; error?: string; route
     return { ok: true, route: who }
   }
   if (flowId && isLive(liveFlow)) {
-    await track('claude-next-step', await steerClaude(dir, flowId, body))
+    const who = latestFlow.flow?.lead ?? 'claude'
+    await track('claude-next-step', await steerLead(dir, flowId, who, body), who)
     await sweep()
     return { ok: true, route: 'claude-next-step' }
   }
-  // With no workflow running, the box starts one: Claude in this folder gets it as a prompt.
+  // With no workflow running, the box starts one. Claude's chat in this folder gets it as a prompt;
+  // with another main AI, or no chat open, lead.sh conducts it.
+  const lead = leadOf(workflow)
+  if (lead !== 'claude' || !claudeHere) {
+    if (!able) await readAble()
+    if (able?.includes(lead)) return conduct(dir, lead, body)
+    if (lead !== 'claude') return { error: NOT_HERE[lead] }
+  }
   const file = await writeHandoff(paths, { cwd: dir, mode: 'send', text: startWords(body) })
   await track('claude-start', file)
-  return { ok: true, route: 'claude-start' }
+  return { ok: true, route: 'claude-start', id: basename(file, '.json') }
 }
+
+const NOT_HERE: Record<Lead, string> = {
+  claude: 'Open Claude Code in this folder, or sign in to its command line: run claude in a terminal once',
+  codex: 'Codex is not signed in here: run codex login in a terminal once',
+  gemini: 'Gemini is not set up here: install Antigravity and run agy once',
+}
+
+/** The AIs that can work without a chat of their own (lead.mjs --who); null until it was asked. */
+let able: Lead[] | null = null
+let ableAt = 0
+async function readAble() {
+  const shell = bash
+  if (!shell) return
+  ableAt = Date.now()
+  const out = await new Promise<string>(resolve => {
+    execFile(shell, bashWords([bashPath(join(paths.scriptsDir, 'lead.sh')), '--who']), { windowsHide: true, timeout: 25_000 }, (error, stdout) => resolve(error ? '' : String(stdout)))
+  })
+  const line = /^HERE=([a-z,]*)/m.exec(out)
+  if (!line) return
+  const next = LEADS.filter(one => line[1]!.split(',').includes(one))
+  if (JSON.stringify(next) === JSON.stringify(able)) return
+  able = next
+  send('state', await snapshot())
+}
+
+/** Starts a workflow with no chat behind it: lead.sh runs it on its own, also after Bridge is closed. */
+async function conduct(dir: string, lead: Lead, goal: string): Promise<{ ok?: boolean; error?: string; route?: string }> {
+  if (!bash) return { error: bashError || 'No bash found' }
+  if (conducting) return { error: 'One is just being started' }
+  conducting = true
+  const task = join(paths.briefsDir, `lead-${Date.now()}-${randomBytes(4).toString('hex')}.md`)
+  const log = join(PLUGIN_ROOT, 'status', 'lead.log')
+  try {
+    await mkdir(paths.briefsDir, { recursive: true })
+    await mkdir(join(PLUGIN_ROOT, 'status'), { recursive: true })
+    await writeFile(task, goal, { flag: 'wx' })
+    const out = await open(log, 'w')
+    const names = [join(paths.scriptsDir, 'lead.sh'), dir, task].map(one => (process.platform === 'win32' ? bashPath(one) : one))
+    const child = spawn(bash, bashWords([...names, '--lead', lead]), {
+      windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', out.fd, out.fd],
+      env: { ...process.env, BRIDGE_ORIGIN: 'app', CODEX_BRIDGE_MODEL: config.codexModel },
+    })
+    child.unref()
+    // it has read the task once its flow is there; one that ends before that says why
+    const started = await new Promise<string | null>(resolve => {
+      const end = (why: string | null) => { clearInterval(timer); clearTimeout(late); resolve(why) }
+      const timer = setInterval(() => void readFile(log, 'utf8').then(text => { if (/^FLOW=/m.test(text)) end(null) }, () => undefined), 150)
+      const late = setTimeout(() => {
+        // with all it started: a moment later it would begin after all, and work beside the one that is asked for next
+        if (child.pid) void stopTree(child.pid, child.spawnfile, join(paths.scriptsDir, 'lead.sh'), task).catch(() => undefined)
+        end('It did not start in 20 seconds')
+      }, 20_000)
+      child.once('error', error => end(error.message))
+      child.once('exit', () => void readFile(log, 'utf8').catch(() => '').then(text => end(/^FLOW=/m.test(text) ? null : (text.trim().split('\n').pop() ?? '').replace(/^lead: /, '') || 'It ended before it began')))
+      child.once('exit', () => void sweep())
+    }).finally(() => out.close().catch(() => undefined))
+    await rm(task, { force: true })
+    if (started) return { error: started }
+    delivery = null
+    await sweep()
+    return { ok: true, route: `lead-${lead}` }
+  } finally {
+    conducting = false
+  }
+}
+let conducting = false
 
 /** What Claude is sent when the box starts a workflow. */
 const startWords = (goal: string) =>
@@ -796,12 +899,12 @@ const startWords = (goal: string) =>
  * (Claude's session took the hand-off, or its next step read the note), or
  * nobody (no Claude Code session in the folder took a start within 20 s).
  */
-type Delivery = { route: 'claude-start' | 'claude-next-step'; file: string; at: number; state: 'waiting' | 'read' | 'nobody' }
+type Delivery = { route: 'claude-start' | 'claude-next-step'; who: Lead; file: string; at: number; state: 'waiting' | 'read' | 'nobody' }
 let delivery: Delivery | null = null
 
 /** Starts watching a message; the window hears of it now, so it can say when its state changes. */
-async function track(route: Delivery['route'], file: string) {
-  delivery = { route, file, at: now(), state: 'waiting' }
+async function track(route: Delivery['route'], file: string, who: Lead = 'claude') {
+  delivery = { route, who, file, at: now(), state: 'waiting' }
   send('state', await snapshot())
 }
 
@@ -817,6 +920,22 @@ async function checkDelivery() {
   }
 }
 
+/** The task that still waits for a Claude Code session is taken back: it would start beside the one that is asked for instead. */
+async function takeBack(id: unknown): Promise<boolean> {
+  // by its own name, whatever was sent since; and never a way to another file
+  if (typeof id !== 'string' || !/^\d+-[\da-f-]{36}$/.test(id)) return false
+  const file = join(paths.inboxDir, `${id}.json`)
+  // (the marker is this app's from here on: nobody is told that a session has read it)
+  const told = delivery?.file === file ? delivery : null
+  if (told) delivery = null
+  if (!(await withdrawHandoff(file))) {
+    delivery ??= told
+    return false
+  }
+  send('state', await snapshot())
+  return true
+}
+
 /** Whether a Claude Code session with the plugin is open in this folder (its status file keeps fresh). */
 let claudeHere = false
 let claudeBusy = false
@@ -829,7 +948,7 @@ async function runPrompt(provider: Provider, prompt: string, env?: Record<string
   if (!bash) return { error: bashError || 'No bash found' }
   const id = `${provider}-${Date.now()}`
   const reserved = reserve(threads, provider, id)
-  if (!reserved) return { error: `${provider === 'codex' ? 'Codex' : 'Gemini'} is still working` }
+  if (!reserved) return { error: `${providerName(provider)} is still working` }
   threads = reserved
   const generation = threads[provider].generation
   addLine(workdir, provider, { kind: 'you', provider, text: prompt, at: now() })
@@ -861,7 +980,7 @@ async function runPrompt(provider: Provider, prompt: string, env?: Record<string
     send('state', await snapshot())
     if (window && !window.isFocused() && Notification.isSupported()) {
       new Notification({
-        title: `${provider === 'codex' ? 'Codex' : 'Gemini'} ${result.ok ? 'replied' : result.stopped ? 'stopped' : 'failed'}`,
+        title: `${providerName(provider)} ${result.ok ? 'replied' : result.stopped ? 'stopped' : 'failed'}`,
         body: (result.reply || result.stderr).slice(0, 140),
         silent: true,
       }).show()
@@ -900,7 +1019,7 @@ function answerTarget(): { workdir: string | null; payload: FlowPayload } {
   return callFromCompanion ? companionFlow : { workdir: config.workdir, payload: latestFlow }
 }
 
-const PROVIDERS: readonly string[] = ['codex', 'gemini']
+const PROVIDERS: readonly string[] = ['codex', 'gemini', 'claude']
 
 /** A run id is a folder name under runs/, never a path. */
 function runId(value: unknown): string {
@@ -929,9 +1048,9 @@ function wireIpc() {
     if (!dir) return { error: 'Pick a folder first' }
     if (answer !== 'approve' && answer !== 'decline' && answer !== 'steer') throw new Error('Unknown answer')
     const step = openGate(safeId(gate), t0, target.payload.events)
-    if (!step) return { error: 'that review is already closed' }
+    if (!step || !target.payload.flow) return { error: 'that review is already closed' }
     if (answer === 'steer' && step.noAuto) return { error: 'this one needs a yes or a not now' }
-    const result = await answerGate(dir, target.payload.flow?.id ?? null, step.id, answer, typeof note === 'string' ? note.slice(0, 4000) : undefined)
+    const result = await answerGate(dir, target.payload.flow.id, step.id, answer, typeof note === 'string' ? note.slice(0, 4000) : undefined)
     await sweep()
     return result
   }
@@ -941,7 +1060,8 @@ function wireIpc() {
     const dir = target.workdir
     if (!dir) return { error: 'Pick a folder first' }
     if (typeof flow === 'string' && flow !== (target.payload.flow?.id ?? '')) return { error: 'that workflow changed: try again' }
-    await setPaused(dir, on === true, target.payload.flow?.id ?? null)
+    if (!target.payload.flow) return { error: 'no workflow runs here' }
+    await setPaused(dir, on === true, target.payload.flow.id)
     await sweep()
     return { ok: true }
   }
@@ -967,6 +1087,27 @@ function wireIpc() {
     void updateCompanion()
     return {}
   })
+  // who is the main one: the steps in use change hands with it
+  handle('setLead', async (value: unknown) => {
+    const lead = LEADS.find(one => one === value)
+    if (!lead) throw new Error('Unknown AI')
+    try {
+      await saveWorkflowFile(withLead(workflow, lead))
+    } catch (error) {
+      return { error: error instanceof Error ? error.message : String(error) }
+    }
+    send('state', await snapshot())
+    lastCompanion = ''
+    void updateCompanion()
+    void readAble()
+    return {}
+  })
+  handle('stopLead', async (flow: unknown) => {
+    const id = latestFlow.flow?.id
+    // the one that was on screen when it was pressed, and no other
+    if (config.workdir && id && id === flow && latestFlow.conducted === 'now') await stopConductor(config.workdir, id)
+    await sweep()
+  })
   const plansHere = (): PlansState => plans.state()
   handle('plans', plansHere)
   // the town: every workflow of this folder as the floors it got
@@ -980,7 +1121,7 @@ function wireIpc() {
         out.push(known)
         continue
       }
-      const payload = await flowPayload(dir, info.id).catch(() => null)
+      const payload = await flowPayload(dir, info.id, REGISTRY).catch(() => null)
       if (!payload) continue
       const over = info.state === 'done'
       const floors = castOf({ steps: fold(payload.events, Date.now() / 1000), over, paused: false, claude: null, runs: [], now: Date.now() / 1000 }).floors
@@ -991,13 +1132,13 @@ function wireIpc() {
     return out
   })
   handle('usePlan', (name: unknown) => plans.use(name))
-  handle('savePlan', (name: unknown) => plans.save(name))
+  handle('savePlan', (name: unknown, steps: unknown) => plans.save(name, steps))
   handle('removePlan', (name: unknown) => plans.remove(name))
   handle('shape', (who: unknown, wish: unknown) => plans.shape(who, wish))
   handle('shapeStop', () => plans.stop())
   handle('shapeAnswer', (take: unknown, t: unknown) => plans.answer(take, t))
   handle('roof', (at: unknown, papers: unknown) => {
-    papersAt = Array.isArray(papers) ? (papers.filter(one => Array.isArray(one) && one.length === 4 && one.every(Number.isFinite)).slice(0, 6) as Papers) : null
+    papersAt = Array.isArray(papers) ? (papers.filter(one => Array.isArray(one) && one.length === 4 && one.every(Number.isFinite)).slice(0, 12) as Papers) : null
     const spot = at as Roof | null
     roofAt = spot && [spot.x, spot.y, spot.scale, spot.rise].every(one => typeof one === 'number' && Number.isFinite(one)) && spot.scale > 0.1 && spot.scale < 1.2
       ? { x: spot.x, y: spot.y, scale: spot.scale, rise: spot.rise, flow: String(spot.flow), hidden: spot.hidden === true }
@@ -1005,12 +1146,16 @@ function wireIpc() {
     placeRoof()
   })
   handle('petsSet', (change: unknown) => {
-    if (change && typeof change === 'object') pets?.patch(change as DeskPatch)
+    if (change && typeof change === 'object' && !WAYLAND) pets?.patch(change as DeskPatch)
   })
   handle('resetWorkflow', async () => {
     if ((await lstat(WORKFLOW_FILE).catch(() => null))?.isSymbolicLink()) return { error: 'workflow.json is a link; Bridge leaves it alone' }
-    await (workflowWrites = workflowWrites.then(() => rm(WORKFLOW_FILE, { force: true })).catch(() => undefined))
-    workflow = DEFAULT_WORKFLOW
+    // the steps go back, the main AI stays
+    const lead = leadOf(workflow)
+    if (lead === 'claude') {
+      await (workflowWrites = workflowWrites.then(() => rm(WORKFLOW_FILE, { force: true })).catch(() => undefined))
+      workflow = DEFAULT_WORKFLOW
+    } else await saveWorkflowFile(withLead(DEFAULT_WORKFLOW, lead))
     send('state', await snapshot())
     lastCompanion = ''
     void updateCompanion()
@@ -1130,7 +1275,7 @@ function wireIpc() {
     if (!dir) return 'no-folder'
     const name = text(goal, 300).trim()
     if (!name) return 'no-goal'
-    const result = await startProject(dir, name, stamp().slice(0, 10))
+    const result = await startProject(dir, name, stamp().slice(0, 10), undefined, leadOf(workflow))
     if (result === 'created') await appendLog(dir, 'You', `Started the project: ${name}`, stamp())
     await sweep()
     return result
@@ -1164,6 +1309,7 @@ function wireIpc() {
     await writeHandoff(paths, { cwd: config.workdir, mode: mode === 'send' ? 'send' : 'fill', text: text(body) })
     return { ok: true }
   })
+  handle('takeBack', takeBack)
   handle('pin', async () => {
     config.pinned = !config.pinned
     window?.setAlwaysOnTop(config.pinned)
@@ -1188,7 +1334,7 @@ function wireIpc() {
   // the window opens on the companion's top card
   handle('companionOpen', async () => {
     const top = deckOrder(registry, deckPinned)[0]
-    if (top && !(config.workdir && samePath(top.workdir, config.workdir) && top.flow === latestFlow.flow?.id)) await selectTab(top.flow)
+    if (top && !(onScreen(top.workdir) && top.flow === latestFlow.flow?.id)) await selectTab(top.flow)
     openMain()
   }, true)
   handle('openFolder', async () => {
@@ -1215,14 +1361,19 @@ function companionSize() {
   return { width: bar.width, height: bar.height + ROW_ROOM }
 }
 
+/** What is free on each screen, the main one first. */
+function areas() {
+  const main = screen.getPrimaryDisplay()
+  return [main, ...screen.getAllDisplays().filter(one => one.id !== main.id)].map(one => one.workArea)
+}
+
 /** Where the companion sits: where it was left (by its bottom-right corner, so a size change keeps it in its corner), kept on screen. */
-function companionHome(height: number) {
-  const area = screen.getPrimaryDisplay().workArea
-  const { width } = companionSize()
-  const at = config.companionAt
-  const right = at ? Math.min(Math.max(at.x, area.x + width), area.x + area.width) : area.x + area.width - 16
-  const bottom = at ? Math.min(Math.max(at.y, area.y + height), area.y + area.height) : area.y + area.height - 12
-  return { x: right - width, y: bottom - height, width, height }
+const companionHome = (height: number) => barOf(config.companionAt, { width: companionSize().width, height }, areas())
+
+/** Whoever is out on the desktop keeps clear of the bar. */
+function placeBar() {
+  const at = companion && !companion.isDestroyed() && companion.isVisible() ? companion.getBounds() : null
+  pets?.bar(at && [at.x + 8, at.y + ROW_ROOM + 8, at.x + at.width - 8, at.y + at.height - 8])
 }
 
 function createCompanion() {
@@ -1259,8 +1410,9 @@ function createCompanion() {
     Menu.buildFromTemplate([
       { label: 'Open Bridge', click: () => openMain() },
       { type: 'separator' },
-      { label: 'Always on', type: 'radio', checked: config.companion === 'always', click: () => void setCompanion('always') },
-      { label: 'Only while work runs', type: 'radio', checked: config.companion === 'auto', click: () => void setCompanion('auto') },
+      { label: 'Always', type: 'radio', checked: config.companion === 'always', click: () => void setCompanion('always') },
+      { label: 'At work', type: 'radio', checked: config.companion === 'auto', click: () => void setCompanion('auto') },
+      { label: 'Off', type: 'radio', checked: config.companion === 'off', click: () => void setCompanion('off') },
       { type: 'separator' },
       { label: 'Quit Bridge', click: () => app.quit() },
     ]).popup({ window: companion ?? undefined })
@@ -1276,7 +1428,9 @@ function createCompanion() {
   })
   companion.on('closed', () => {
     companion = null
+    placeBar()
   })
+  for (const name of ['show', 'hide', 'moved', 'resize'] as const) companion.on(name as 'show', placeBar)
   void companion.loadFile(join(__dirname, 'companion.html'))
   companion.webContents.once('did-finish-load', () => {
     lastCompanion = ''
@@ -1429,6 +1583,16 @@ function openMain() {
   window.focus()
 }
 
+/** Opened from the figures: a question of theirs may wait in another workflow than the one on screen, so that one comes to the front first. */
+async function openBuilding(asks: string | null) {
+  try {
+    if (asks !== null && asks !== latestFlow.flow?.id && tabsNow().some(tab => tab.key === asks)) await selectTab(asks)
+  } finally {
+    openMain()
+    send('building', null)
+  }
+}
+
 /** What the bar needs: the flow (it folds it itself), the look, and Claude's own runs when there is no flow. */
 function companionState() {
   const now = Date.now() / 1000
@@ -1485,8 +1649,15 @@ function petsScene() {
   const over = flow.flow?.state === 'done'
   return {
     flow: flow.flow?.id ?? '',
-    scene: { steps, flow: flow.flow?.id ?? '', place: petsFlow?.workdir ?? '', over, paused: flow.paused, claude: latestClaude, runs: latestRuns, now: at },
+    scene: { steps, flow: flow.flow?.id ?? '', place: petsFlow?.workdir ?? '', over, end: flow.events.findLast(e => e.kind === 'flow' && e.state === 'done'), paused: flow.paused, claude: latestClaude, runs: latestRuns, now: at, ...(flow.flow ? { lead: flow.flow.lead } : {}) },
   }
+}
+
+/** What is in their way on this computer, in words for the window. */
+let notedOnce = ''
+function petsNote() {
+  const last = pets?.reports.at(-1)?.stage
+  return deskNote({ platform: process.platform, wayland: WAYLAND, on: Boolean(pets?.out), failed: pets?.out && !pets.desk && typeof last === 'string' ? last : '' })
 }
 
 function startPets() {
@@ -1496,7 +1667,7 @@ function startPets() {
     icon: ICON,
     statusDir: join(PLUGIN_ROOT, 'status'),
     runsDir: paths.runsDir,
-    prefs: () => config.pets,
+    prefs: () => (WAYLAND ? { ...(config.pets as object | null), on: false } : config.pets ?? (process.platform === 'linux' ? { on: false } : null)),
     save: prefs => {
       config.pets = prefs
       saveConfig()
@@ -1508,16 +1679,20 @@ function startPets() {
       // another workflow may have come to the front since the question was drawn
       if ((target.payload.flow?.id || target.workdir) !== flow) return { error: 'that review is not the one in front now' }
       const step = openGate(safeId(gate), undefined, target.payload.events)
-      if (!step) return { error: 'that review is already closed' }
-      const result = await answerGate(target.workdir, target.payload.flow?.id ?? null, step.id, answer)
+      if (!step || !target.payload.flow) return { error: 'that review is already closed' }
+      const result = await answerGate(target.workdir, target.payload.flow.id, step.id, answer)
       await sweep()
       return result
     },
     openMain: () => openMain(),
+    openBuilding: asks => void openBuilding(asks),
     changed: () => void snapshot().then(state => send('state', state)),
     onRoof: how => send('roof', how),
   })
-  pets.start()
+  // what the three have used is shown in the window all the same
+  if (WAYLAND) for (const who of ['claude', 'gpt', 'gemini'] as const) pets.usage.look(who)
+  else pets.start()
+  placeBar()
 }
 
 // The building in the window is a place to stand: whoever works steps onto its roof while the window
@@ -1526,9 +1701,10 @@ let roofAt: Roof | null = null
 /** Null: a look that doesn't say; then its whole window counts. */
 let papersAt: Papers | null = null
 let roofUp = false
+let roofLeft = false
 let roofOff: NodeJS.Timeout | null = null
 function placeRoof() {
-  const used = window !== null && window.isVisible() && !window.isMinimized() && window.isFocused()
+  const used = window !== null && window.isVisible() && !window.isMinimized() && (window.isFocused() || config.pinned)
   const from = used ? window!.getContentBounds() : null
   pets?.papers(from ? (papersAt ?? [[0, 0, from.width, from.height]]).map(([l, t, r, b]) => [from.x + l, from.y + t, from.x + r, from.y + b]) : [])
   const there = window !== null && window.isVisible() && !window.isMinimized() && roofAt !== null
@@ -1539,18 +1715,21 @@ function placeRoof() {
   }
   if (looked || (there && roofUp)) {
     const at = window!.getContentBounds()
-    pets?.roof({ ...roofAt!, x: at.x + roofAt!.x, y: at.y + roofAt!.y })
+    if (looked) roofLeft = false
+    pets?.roof({ ...roofAt!, x: at.x + roofAt!.x, y: at.y + roofAt!.y, ...(roofLeft ? { left: true } : {}) })
     roofUp = true
+    // a moment after nobody looks at it they go home; until they are down the roof is still under them
     if (!looked) roofOff ??= setTimeout(() => {
       roofOff = null
-      roofUp = false
-      pets?.roof(null)
-    }, 1500)
+      if (roofLeft) roofUp = roofLeft = false
+      else roofLeft = true
+      placeRoof()
+    }, roofLeft ? 9000 : 1500)
     return
   }
   if (roofOff) clearTimeout(roofOff)
   roofOff = null
-  roofUp = false
+  roofUp = roofLeft = false
   pets?.roof(null)
 }
 
@@ -1562,6 +1741,13 @@ function keepCompanionOnTop() {
   if (companion?.isVisible() && !companion.isAlwaysOnTop()) companion.setAlwaysOnTop(true, COMPANION_LEVEL)
 }
 setInterval(keepCompanionOnTop, 4000)
+// the sky behind the window buttons changes with the hour: their colour goes along
+setInterval(() => {
+  if (!window || window.isDestroyed() || config.theme !== 'house') return
+  try {
+    window.setTitleBarOverlay(titleColours())
+  } catch {}
+}, 60_000)
 
 /** Shows, updates or fades the bar: while anything runs or waits for you, and a little after. */
 async function updateCompanion() {
@@ -1593,12 +1779,12 @@ async function updateCompanion() {
 
 // ---------------------------------------------------------------- window
 
-/** The folder to open: --workdir64 (base64url, safe for any letters) first, then --workdir. */
+/** The folder to open: --workdir64=… (base64url, safe for any letters; one word, as Electron puts every switch before every value for a Bridge that is open already) first, then --workdir. */
 function workdirFromArgs(argv: string[]): string | null {
-  const encoded = argv.indexOf('--workdir64')
-  if (encoded !== -1 && argv[encoded + 1]) {
+  const encoded = argv.find(one => one.startsWith('--workdir64='))?.slice('--workdir64='.length)
+  if (encoded) {
     try {
-      const path = Buffer.from(argv[encoded + 1]!, 'base64url').toString('utf8')
+      const path = Buffer.from(encoded, 'base64url').toString('utf8')
       if (isFolder(path)) return resolve(path)
     } catch {
       // fall back to the plain one
@@ -1616,15 +1802,34 @@ function titleColours() {
   return { color: '#FAF9F5', symbolColor: '#5E5A54', height: 34 }
 }
 
+/** What the window shows until its page is painted: the sky of this hour, so nothing white flashes up. */
+const SKIES = { dawn: '#b9b4dc', day: '#8fc3e4', dusk: '#4a478f', night: '#12163f' }
+const ground = () => (config.theme === 'cli' ? '#151413' : config.theme === 'house' ? SKIES[skyAt(new Date().getHours())] : '#FAF9F5')
+
+let spotting: NodeJS.Timeout | undefined
+/** Remembers where the window is, once it rests there. */
+function keepSpot() {
+  clearTimeout(spotting)
+  spotting = setTimeout(noteSpot, 700)
+}
+function noteSpot() {
+  clearTimeout(spotting)
+  if (!window || window.isDestroyed() || window.isMinimized() || window.isFullScreen() || !window.isVisible()) return
+  const spot = { ...window.getNormalBounds(), max: window.isMaximized() }
+  if (JSON.stringify(spot) === JSON.stringify(config.spot)) return
+  config.spot = spot
+  saveConfig()
+}
+
 function createWindow() {
+  const spot = spotOf(config.spot, areas())
   window = new BrowserWindow({
     icon: ICON,
-    width: 1180,
-    height: 780,
-    minWidth: 860,
-    minHeight: 560,
+    ...spot,
+    minWidth: Math.min(LEAST.width, spot.width),
+    minHeight: Math.min(LEAST.height, spot.height),
     title: 'Bridge',
-    backgroundColor: config.theme === 'cli' ? '#151413' : '#FAF9F5',
+    backgroundColor: ground(),
     show: false,
     titleBarStyle: 'hidden',
     titleBarOverlay: titleColours(),
@@ -1639,10 +1844,13 @@ function createWindow() {
       backgroundThrottling: !SHOT_DIR,
     },
   })
-  window.once('ready-to-show', () => window?.show())
+  window.once('ready-to-show', () => {
+    if (config.spot?.max) window?.maximize()
+    window?.show()
+  })
   // Nothing outside the app's own page opens inside it.
   window.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/.test(url)) void shell.openExternal(url)
+    if (/^https:/.test(url)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   window.webContents.on('will-navigate', event => event.preventDefault())
@@ -1651,7 +1859,11 @@ function createWindow() {
     pendingAsk = null
   })
   void window.loadFile(join(__dirname, 'index.html'))
+  // one that was signed in meanwhile in a terminal is found when the window comes back
+  window.on('focus', () => { if (Date.now() - ableAt > 60_000) void readAble() })
   for (const name of ['focus', 'blur', 'move', 'resize', 'minimize', 'restore', 'show', 'hide'] as const) window.on(name as 'focus', placeRoof)
+  if (!SHOT_DIR) for (const name of ['move', 'resize', 'maximize', 'unmaximize'] as const) window.on(name as 'focus', keepSpot)
+  if (!SHOT_DIR) window.on('close', noteSpot)
   window.on('closed', () => {
     window = null
     roofAt = papersAt = null
@@ -1707,7 +1919,7 @@ async function shoot() {
       report.clicked = await web.executeJavaScript(`(() => { const b = document.querySelector(${selector}); if (!b) return false; b.click(); return true })()`)
       await wait(1500)
       // the click must have become the review's answer, written by the app
-      // in the flow's own control folder (or the shared one, with no flow)
+      // in the flow's own control folder
       const own = join(config.workdir, '.bridge', 'control', liveFlow.flow?.id ?? '', `gate-${gate.id}.json`)
       const answer = await readFile(own, 'utf8').catch(() => '')
       report.answered = answer.includes('"by":"you"') && answer.includes('"approve"')
@@ -1772,31 +1984,60 @@ function ensureStartMenu() {
 function rebuiltForStart(): boolean {
   if (SHOT_DIR || process.argv.includes('--built')) return false
   const result = buildIfStale(APP_DIR, { node: process.execPath, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, quiet: true })
-  if (result === 'failed') dialog.showErrorBox('Bridge', 'Bridge could not be built after an update. Open it once with /bridge in Claude Code to see why.')
+  // not before Electron is ready: until then it is only a line in the terminal on Linux (electronjs.org/docs/latest/api/dialog)
+  if (result === 'failed' || result === 'refused') void app.whenReady().then(() => dialog.showErrorBox('Bridge', 'Bridge could not be built after an update. Open it once with /bridge in Claude Code to see why.'))
   return result === 'built'
 }
 
-if (!app.requestSingleInstanceLock()) {
+/** What Electron itself was told as Bridge was started (--ozone-platform=x11), without Bridge's own words. */
+const ownSwitches = () => process.argv.slice(2).filter((arg, i, all) => !/^--(workdir|workdir64=.*|ask(=.*)?|built)$/.test(arg) && !/^--(workdir|ask)$/.test(all[i - 1] ?? ''))
+
+// Opened from the Start menu after an update: that still points to the version before, which hears nothing of
+// the sessions that run now. The version in use opens in its place, once it is set up.
+const next = SHOT_DIR ? null : successor(PLUGIN_ROOT)
+const nextElectron = next && electronOf(next)
+
+if (next && nextElectron) {
+  app.relaunch({ execPath: nextElectron, args: [join(next, 'app'), ...process.argv.slice(2).filter(arg => arg !== '--built')] })
+  app.exit(0)
+} else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else if (rebuiltForStart()) {
   app.releaseSingleInstanceLock()
   app.relaunch({ args: [...process.argv.slice(1), '--built'] })
   app.exit(0)
+} else if (!existsSync(join(__dirname, 'index.html'))) {
+  // the build stopped half-way, as rebuiltForStart says, and had cleared away the one before: there is no page to show
+  void app.whenReady().then(() => app.exit(1))
 } else {
   app.on('second-instance', (_event, argv) => {
     const dir = workdirFromArgs(argv)
-    if (dir && dir !== config.workdir) void setWorkdir(dir)
     const who = askFromArgs(argv)
+    // updated while it was open: the version in use opens in its place, unless a run of its own is going on
+    const newer = running.size ? null : successor(PLUGIN_ROOT)
+    const program = newer && electronOf(newer)
+    if (newer && program) {
+      app.relaunch({ execPath: program, args: [join(newer, 'app'), ...ownSwitches(), ...(dir ? [`--workdir64=${Buffer.from(dir, 'utf8').toString('base64url')}`] : []), ...(who ? [`--ask=${who}`] : [])] })
+      return app.quit()
+    }
+    if (dir && dir !== config.workdir) void setWorkdir(dir)
     if (who) askAgent(who)
     else openMain()
   })
 
   // its own name in the taskbar, so Windows shows the app's logo and not Electron's
-  if (process.platform === 'win32') {
-    app.setAppUserModelId('Bridge')
-    // no default menu: its Ctrl+W closed the window, and Ctrl+W closes a tab here
-    Menu.setApplicationMenu(null)
-  }
+  if (process.platform === 'win32') app.setAppUserModelId('Bridge')
+  // no default menu: its Ctrl+W closed the window, and Ctrl+W closes a tab here. On macOS copy, paste and
+  // quit come from the menu, so there it is a small one, without "close" and "reload".
+  Menu.setApplicationMenu(process.platform !== 'darwin' ? null : Menu.buildFromTemplate([
+    { role: 'appMenu' },
+    { role: 'editMenu' },
+    { role: 'window', label: 'Window', submenu: [{ role: 'minimize' }, { role: 'zoom' }, { type: 'separator' }, { role: 'front' }] },
+  ]))
+  // after a reset of the graphics chip Chromium would refuse the figures' canvas
+  app.disableDomainBlockingFor3DAPIs()
+  // no page here needs the camera, the microphone or the like, and Electron says yes to whatever a page asks for
+  app.on('session-created', made => made.setPermissionRequestHandler((_page, _what, answer) => answer(false)))
   void app.whenReady().then(async () => {
     await loadConfig()
     if (!SHOT_DIR) void writeLook()
@@ -1817,13 +2058,20 @@ if (!app.requestSingleInstanceLock()) {
     if ('path' in found) bash = found.path
     else bashError = found.error
     wireIpc()
+    void readAble()
     pendingAsk = askFromArgs(process.argv)
     const fromArgs = workdirFromArgs(process.argv)
     await setWorkdir(fromArgs ?? config.workdir)
     createWindow()
-    createCompanion()
+    if (!WAYLAND) createCompanion()
+    // the screen it was on is unplugged, or a screen is another size now: the bar stays where it can be seen
+    for (const change of ['display-removed', 'display-metrics-changed'] as const) screen.on(change as 'display-removed', () => companion?.setBounds(companionHome(companionSize().height)))
     if (!SHOT_DIR) startPets()
     ensureStartMenu()
+    if (next) void dialog.showMessageBox({ type: 'info', title: 'Bridge', message: 'Bridge was updated', detail: 'Type /bridge in a new Claude Code session to set up the new version. This is still the one before.' })
+    // macOS: Bridge's picture in the Dock in place of Electron's, and a click there opens the window again
+    app.dock?.setIcon(ICON)
+    app.on('activate', () => { if (!window || window.isMinimized()) openMain() })
     sweepTimer = setInterval(() => void sweep(), SWEEP_MS)
     if (SHOT_DIR) window?.once('ready-to-show', () => void shoot())
   })
@@ -1836,6 +2084,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', event => {
     if (isLeaving) return
     isLeaving = true
+    if (!SHOT_DIR) noteSpot()
     if (sweepTimer) clearInterval(sweepTimer)
     pets?.stop()
     for (const one of watchers) one.close()

@@ -125,16 +125,16 @@ group('codex jobs runs folder', () => {
 
 group('codex jobs effort settings', () => {
   test('saved efforts round-trip and unknown values are dropped', () => {
-    const text = effortsText({ codex: 'ultra', gemini: 'low' })
+    const text = effortsText({ codex: 'ultra', gemini: 'low', claude: null })
     expect(text).toBe('{"codexEffort":"ultra","geminiEffort":"low"}\n')
-    expect(parseEfforts(text)).toEqual({ codex: 'ultra', gemini: 'low' })
-    expect(parseEfforts('{"codexEffort":"turbo","geminiEffort":"ultra"}')).toEqual({ codex: null, gemini: null })
+    expect(parseEfforts(text)).toEqual({ codex: 'ultra', gemini: 'low', claude: null })
+    expect(parseEfforts('{"codexEffort":"turbo","geminiEffort":"ultra"}')).toEqual({ codex: null, gemini: null, claude: null })
   })
 
   test('a missing or broken file means defaults', () => {
-    expect(parseEfforts('')).toEqual({ codex: null, gemini: null })
-    expect(parseEfforts('[1,2]')).toEqual({ codex: null, gemini: null })
-    expect(effortsText({ codex: null, gemini: null })).toBe('{}\n')
+    expect(parseEfforts('')).toEqual({ codex: null, gemini: null, claude: null })
+    expect(parseEfforts('[1,2]')).toEqual({ codex: null, gemini: null, claude: null })
+    expect(effortsText({ codex: null, gemini: null, claude: null })).toBe('{}\n')
   })
 
   test('settings live in the plugin folder', () => {

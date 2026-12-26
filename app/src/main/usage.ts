@@ -49,13 +49,13 @@ async function codexLogs(home: string): Promise<{ file: string; at: number }[]> 
 }
 
 /** `agy usage --json`, with no window of its own; null when it is missing, signed out or slow. */
-function askGemini(): Promise<string | null> {
+function askGemini(patience: number): Promise<string | null> {
   return new Promise(done => {
     const agy = agyPath()
     if (!agy) return done(null)
     const child = spawn(agy, ['usage', '--json'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
     let text = ''
-    const stop = setTimeout(() => child.kill(), 25_000)
+    const stop = setTimeout(() => child.kill(), patience)
     child.stdout.on('data', part => (text += part))
     child.on('error', () => {
       clearTimeout(stop)
@@ -97,29 +97,32 @@ export class UsageReader {
 
   /** The tokens of her last job; how many fit is not said anywhere, so no share is given. */
   private async lastGemini(): Promise<Usage['context']> {
-    const runs = (await readdir(this.paths.runsDir).catch(() => [])).filter(name => /gemini|agy/.test(name))
-    let best: { dir: string; at: number } | null = null
+    // the folders are named by their time; only a finished run of hers has out.json with its tokens
+    const runs = (await readdir(this.paths.runsDir).catch(() => [])).sort().reverse().slice(0, 60)
     for (const name of runs) {
-      const at = await stat(join(this.paths.runsDir, name, 'out.json')).then(info => info.mtimeMs, () => 0)
-      if (at && (!best || at > best.at)) best = { dir: name, at }
+      try {
+        const out = JSON.parse(await readFile(join(this.paths.runsDir, name, 'out.json'), 'utf8')) as { usage?: { total_tokens?: number } }
+        const tokens = out.usage?.total_tokens
+        if (typeof tokens === 'number' && tokens > 0) return { percent: null, tokens, window: null }
+      } catch {
+        // another AI's run, or one that did not finish
+      }
     }
-    if (!best) return null
-    try {
-      const out = JSON.parse(await readFile(join(this.paths.runsDir, best.dir, 'out.json'), 'utf8')) as { usage?: { total_tokens?: number } }
-      const tokens = out.usage?.total_tokens
-      return typeof tokens === 'number' && tokens > 0 ? { percent: null, tokens, window: null } : null
-    } catch {
-      return null
-    }
+    return null
   }
 
   async geminiNow() {
     if (this.gemini.asking || Date.now() - this.gemini.asked < GEMINI_EVERY) return
     this.gemini = { asked: Date.now(), asking: true }
     try {
-      const text = await askGemini()
+      // her last job is on this computer; how much of the plan is used has to come from Google, which can take long
+      const context = await this.lastGemini(), t = Math.round(Date.now() / 1000)
+      if (context) this.put('gemini', { ...(this.now.gemini ?? { five: null, week: null, t }), context })
+      // an answer takes about three seconds, but some requests never get one: those are asked again
+      let text: string | null = null
+      for (const patience of agyPath() ? [10_000, 12_000, 25_000] : []) if ((text = await askGemini(patience))) break
       const next = text ? geminiUsage(text, Math.round(Date.now() / 1000)) : null
-      if (next) this.put('gemini', { ...next, context: await this.lastGemini() })
+      if (next) this.put('gemini', { ...next, context })
     } finally {
       this.gemini.asking = false
     }

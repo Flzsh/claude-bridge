@@ -55,6 +55,8 @@ group('which workflow a pane shows', () => {
     const choice = chooseWorkflow(records, { me: 'me' }, now)
     expect(choice.tabs).toBe(undefined)
     expect(chooseWorkflow([flow('done', { state: 'done', t: now - 60 }), flow('a', { chat: 'me' })], { me: 'me' }, now).tabs!.map(tab => tab.mark)).toEqual(['done', 'working'])
+    // over because its last work failed: a mark of its own, no tick
+    expect(chooseWorkflow([flow('done', { state: 'done', fell: true, t: now - 60 }), flow('a', { chat: 'me' })], { me: 'me' }, now).tabs!.map(tab => tab.mark)).toEqual(['fell', 'working'])
   })
 
   test('at most six tabs, the shown one always among them', () => {

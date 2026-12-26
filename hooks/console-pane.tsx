@@ -4,6 +4,7 @@ import type { EngineInterface, On } from 'claude-code'
 import type { ConsoleState, Provider } from '../types'
 import {
   bashPath,
+  bashWords,
   type Command,
   consoleBrief,
   HELP,
@@ -44,14 +45,34 @@ let bash = 'bash'
 // Ends the running prompt's script; null when nothing runs (or after a reload).
 let stopRun: (() => void) | null = null
 
-const GIT_BASH = ['C:/Program Files/Git/bin/bash.exe', 'C:/Program Files (x86)/Git/bin/bash.exe']
-
-/** Git Bash on Windows (plain `bash` there may be WSL's), else bash on PATH. */
+/** Git Bash on Windows, '' where it has none (plain `bash` there may be WSL's, which cannot run the
+ * scripts); else bash on PATH. The places are those of app/src/main/bash.ts. */
 export async function findBash($: EngineInterface, pluginRoot = root): Promise<string> {
   if (!/^[A-Za-z]:/.test(pluginRoot)) return 'bash'
-  for (const path of GIT_BASH) if (await $.fs.exists(path)) return path
-  return 'bash'
+  const programs = await $.env.get('ProgramFiles')
+  const own = await $.env.get('LOCALAPPDATA')
+  for (const path of [
+    await $.env.get('BRIDGE_BASH'),
+    await $.env.get('CLAUDE_CODE_GIT_BASH_PATH'),
+    'C:/Program Files/Git/bin/bash.exe',
+    'C:/Program Files (x86)/Git/bin/bash.exe',
+    programs && `${programs}/Git/bin/bash.exe`,
+    own && `${own}/Programs/Git/bin/bash.exe`,
+  ]) {
+    if (path && (await $.fs.exists(path))) return bashPath(path)
+  }
+  // on PATH itself, or in <git>/bin seen from <git>/cmd or <git>/mingw64/bin; what lies in Windows' own folder is WSL's
+  for (const dir of ((await $.env.get('PATH')) ?? '').split(';')) {
+    if (!dir || /[\\/]system32[\\/]*$/i.test(dir)) continue
+    for (const near of (await $.fs.exists(`${dir}/git.exe`)) ? ['', '../bin/', '../../bin/'] : ['']) {
+      if (await $.fs.exists(`${dir}/${near}bash.exe`)) return bashPath(`${dir}/${near}bash.exe`)
+    }
+  }
+  return ''
 }
+
+/** Said instead of starting a script where findBash found none. */
+export const NO_BASH = 'Bridge’s scripts need Git Bash. Install Git for Windows (https://git-scm.com/download/win), then start Claude Code again.'
 
 const projectFile = () => `${cwd}/${PROJECT_DIR}/project.md`
 const logFile = () => `${cwd}/${PROJECT_DIR}/log.md`
@@ -78,12 +99,20 @@ async function loadProject($: EngineInterface) {
   await update($, consoleState, state => ({ ...state, project: goal }))
 }
 
+/** A cloned project can bring a link that leads out of it: nothing is written through one. */
+async function refuseLinks($: EngineInterface) {
+  for (const path of [`${cwd}/${PROJECT_DIR}`, projectFile(), logFile()]) {
+    if ((await $.fs.stat(path).catch(() => null))?.isLink) throw new Error(`${path} is a link`)
+  }
+}
+
 /**
  * Adds an entry to .bridge/log.md by appending (never rewriting, so entries the
  * app or a job adds at the same moment survive). The plugin's file calls can't
  * append, so Node does it.
  */
 async function appendLog($: EngineInterface, who: string, text: string) {
+  await refuseLinks($)
   // The header only if the log is new (exclusive create), then the entry appended.
   const script =
     'const fs = require("fs"); try { fs.writeFileSync(process.argv[1], "# Shared log\\n", { flag: "wx" }) } catch {} fs.appendFileSync(process.argv[1], process.argv[2])'
@@ -95,7 +124,8 @@ async function appendLog($: EngineInterface, who: string, text: string) {
 
 /** Removes a file the plugin wrote (its file calls can't delete). Best effort. */
 async function removeFile($: EngineInterface, path: string) {
-  await $.process.run(['node', '-e', 'require("fs").rmSync(process.argv[1], { force: true })', path], { timeoutMs: 15_000 }).catch(() => undefined)
+  // not rmSync, which does nothing in some versions of Node.js where the path has a letter outside ASCII (app/stale.cjs)
+  await $.process.run(['node', '-e', 'require("fs").unlinkSync(process.argv[1])', path], { timeoutMs: 15_000 }).catch(() => undefined)
 }
 
 /** What the accounts can run, as the job scripts last read it. */
@@ -108,6 +138,7 @@ async function note($: EngineInterface, text: string) {
 }
 
 async function send($: EngineInterface, prompt: string) {
+  if (!bash) return note($, NO_BASH)
   const state = await read($, consoleState)
   if (state.runningSince !== null) return note($, 'Still working on the last prompt. /stop ends it.')
   const provider = state.provider
@@ -139,7 +170,7 @@ async function send($: EngineInterface, prompt: string) {
     let isStopped = false
     try {
       const stream = $.process.spawn({
-        argv: [bash, bashPath(script), bashPath(cwd), bashPath(brief), state.mode],
+        argv: [bash, ...bashWords([bashPath(script), bashPath(cwd), bashPath(brief), state.mode])],
         cwd,
         env,
       })
@@ -231,6 +262,7 @@ async function apply($: EngineInterface, command: Command) {
       if (project) return note($, `A project is already here: ${project}. Edit ${PROJECT_DIR}/project.md to change it.`)
       try {
         const date = (await stamp($)).slice(0, 10)
+        await refuseLinks($)
         await $.fs.write(projectFile(), projectTemplate(command.goal, date))
         await appendLog($, 'You', `Started the project: ${command.goal}`)
       } catch {
@@ -264,7 +296,12 @@ async function apply($: EngineInterface, command: Command) {
     case 'size': {
       const text = await readOr($, projectFile())
       if (!text) return note($, 'No shared project here yet. /project start <goal> makes one.')
-      await $.fs.write(projectFile(), withSize(text, command.size))
+      try {
+        await refuseLinks($)
+        await $.fs.write(projectFile(), withSize(text, command.size))
+      } catch {
+        return note($, `Could not write ${PROJECT_DIR}/ in this folder.`)
+      }
       return note($, `Workflow size: ${command.size}.`)
     }
     case 'unknown':
@@ -312,9 +349,9 @@ export function registerConsole(on: On) {
       await openConsole($)
       return { text: 'Bridge console opened.' }
     }
-    const opened = await openApp($, root, cwd)
-    if (!opened) await openConsole($)
-    return { text: opened ? 'Bridge app opened.' : 'The Bridge app is not set up; opened the console instead.' }
+    const why = await openApp($, root, cwd)
+    if (why) await openConsole($)
+    return { text: why ? `${why}\n\nThe console beside the chat works without the app.` : 'Bridge app opened.' }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

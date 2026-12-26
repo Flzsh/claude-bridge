@@ -5,7 +5,7 @@
 // same steps through its skill (flow.sh steps), and the app, the companion and the sidebar show them.
 
 import type { Lane, Size } from '../../../../core/console'
-import type { Step, StepKind, Workflow } from '../../../../core/workflow'
+import { type Lead, leadOf, type Step, type StepKind, type Workflow } from '../../../../core/workflow'
 import type { Flow } from './controller'
 
 const SIZES: Size[] = ['small', 'medium', 'large']
@@ -15,11 +15,12 @@ const NAME: Record<Lane, string> = { you: 'you', claude: 'claude', codex: 'codex
 const LETTER: Record<Lane, string> = { you: 'y', claude: 'c', codex: 'x', gemini: 'g' }
 
 /** Who may do a kind of step: [lane, can be switched, why not]. */
-function choicesFor(kind: StepKind): [Lane, boolean, string][] {
+function choicesFor(kind: StepKind, lead: Lead): [Lane, boolean, string][] {
+  const all: Lane[] = ['claude', 'gemini', 'codex']
   if (kind === 'ask' || kind === 'decide') return [['you', false, 'always you']]
-  if (kind === 'ship') return [['claude', false, 'claude checks'], ['you', false, 'your yes to ship']]
-  if (kind === 'plan') return [['claude', false, 'claude always plans'], ['gemini', true, ''], ['codex', true, '']]
-  if (kind === 'merge') return [['claude', false, 'claude merges']]
+  if (kind === 'ship') return [[lead, false, `${NAME[lead]} checks`], ['you', false, 'your yes to ship']]
+  if (kind === 'plan') return [[lead, false, `${NAME[lead]} always plans`], ...all.filter(one => one !== lead).map((one): [Lane, boolean, string] => [one, true, ''])]
+  if (kind === 'merge') return [[lead, false, `${NAME[lead]} merges`]]
   if (kind === 'build') return [['claude', true, ''], ['codex', true, ''], ['gemini', false, "can't edit files"]]
   return [['claude', true, ''], ['codex', true, ''], ['gemini', true, '']]
 }
@@ -94,7 +95,7 @@ export class StepsEditor {
     }
     const chosen = this.chosen && workflow.sizes[this.chosen[0]][this.chosen[1]] ? this.chosen : null
     if (chosen) out += this.detail(workflow, chosen[0], chosen[1])
-    out += `<div class="st-foot"><span>the steps here are the ones the app, the companion and the sidebar show; claude follows them through its skill</span><button class="st-opt" data-act="reset">reset to the defaults</button></div></div>`
+    out += `<div class="st-foot"><button class="st-opt" data-act="reset">reset to the defaults</button></div></div>`
     return out
   }
 
@@ -106,12 +107,13 @@ export class StepsEditor {
     out += `<div class="st-kv"><span class="st-k">step</span><input class="st-label" data-act="label" maxlength="24" value="${esc(step.label)}" aria-label="The step's name"><span class="st-d">${size} · ${i + 1} of ${steps.length} · ${KIND_LABEL[step.kind].toLowerCase()}</span>`
     out += end ? `<span class="st-d st-right">${step.kind === 'ask' ? 'always first' : 'always last'}</span>` : `<span class="st-right"><button class="st-opt" data-act="move" data-by="-1"${i <= 1 ? ' disabled' : ''}>‹ move</button><button class="st-opt" data-act="move" data-by="1"${i >= steps.length - 2 ? ' disabled' : ''}>move ›</button><button class="st-opt st-del" data-act="remove">remove</button></span>`
     out += '</div>'
-    out += `<div class="st-kv"><span class="st-k">who</span>${choicesFor(step.kind).map(([lane, free, why]) => {
+    out += `<div class="st-kv"><span class="st-k">who</span>${choicesFor(step.kind, leadOf(workflow)).map(([lane, free, why]) => {
       const on = step.who.includes(lane)
       return `<button class="st-who w-${lane}${on ? ' on' : ''}" data-act="who" data-lane="${lane}"${free ? '' : ' disabled'} title="${esc(why)}">${NAME[lane]} ${on ? '✓' : free ? '' : '✕'}${!free && why ? ` <i>${esc(why)}</i>` : ''}</button>`
     }).join('')}</div>`
-    if (step.kind === 'build' && step.who.includes('codex')) {
-      out += `<div class="st-kv"><span class="st-k">codex takes</span>${pick('codex', step.codex ?? 'one', [['one', 'one bounded block'], ['all', 'every backend block']])}</div>`
+    const byCodex = leadOf(workflow) === 'codex'
+    if (step.kind === 'build' && step.who.includes('codex') && (!byCodex || step.who.includes('claude'))) {
+      out += `<div class="st-kv"><span class="st-k">${byCodex ? 'claude' : 'codex'} takes</span>${pick('codex', step.codex ?? 'one', [['one', 'one part'], ['all', byCodex ? 'the ui' : 'every part']])}</div>`
     }
     if (step.kind === 'review') out += `<div class="st-kv"><span class="st-k">rounds</span>${pick('rounds', String(step.rounds ?? 1), [['1', 'one'], ['2', 'two']])}</div>`
     if (!end && step.kind !== 'ask') {
@@ -145,7 +147,7 @@ export class StepsEditor {
       const kind = el.dataset.kind as StepKind
       const steps = workflow.sizes[size]
       if (steps.length >= 9) return
-      const step: Step = { kind, label: KIND_LABEL[kind], who: kind === 'decide' ? ['you'] : kind === 'build' ? ['claude', 'codex'] : kind === 'review' ? ['codex'] : ['claude'], ...(kind === 'decide' ? { gate: 'timed' as const } : {}) }
+      const step: Step = { kind, label: KIND_LABEL[kind], who: kind === 'decide' ? ['you'] : kind === 'build' ? ['claude', 'codex'] : kind === 'review' ? [leadOf(workflow) === 'codex' ? 'gemini' : 'codex'] : [leadOf(workflow)], ...(kind === 'decide' ? { gate: 'timed' as const } : {}) }
       const at = steps.length - 1
       this.adding = null
       this.chosen = [size, at]

@@ -30,17 +30,21 @@ export const findBash: FindBash = ({ env, platform, exists, which }) => {
     env.CLAUDE_CODE_GIT_BASH_PATH,
     'C:/Program Files/Git/bin/bash.exe',
     'C:/Program Files (x86)/Git/bin/bash.exe',
+    // Windows on another drive, and Git installed "only for me"
+    env.ProgramFiles && `${bashPath(env.ProgramFiles)}/Git/bin/bash.exe`,
+    env.LOCALAPPDATA && `${bashPath(env.LOCALAPPDATA)}/Programs/Git/bin/bash.exe`,
   ]) {
     if (usable(path)) return { path }
   }
 
   const git = which('git')
   if (git && win32.basename(git).toLowerCase() === 'git.exe') {
-    const gitDir = win32.dirname(git)
-    const bin = win32.basename(gitDir).toLowerCase() === 'cmd' ? win32.join(gitDir, '..', 'bin') : gitDir
-    const path = bashPath(win32.join(bin, 'bash.exe'))
-    if (usable(path)) return { path }
+    // beside it, or in <git>/bin seen from <git>/cmd or <git>/mingw64/bin
+    for (const near of ['.', '../bin', '../../bin']) {
+      const path = bashPath(win32.join(win32.dirname(git), near, 'bash.exe'))
+      if (usable(path)) return { path }
+    }
   }
 
-  return { error: 'Git Bash was not found. Install Git for Windows or set BRIDGE_BASH to its bash.exe.' }
+  return { error: 'Git Bash was not found. Install Git for Windows (https://git-scm.com/download/win) or set BRIDGE_BASH to its bash.exe.' }
 }

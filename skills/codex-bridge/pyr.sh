@@ -19,8 +19,10 @@
 set -u
 
 WORKDIR="${1:?workdir}"; BRIEF="${2:?brief file}"; SANDBOX="${3:-workspace-write}"
+# As Windows programs know the path: Git Bash hands them /c/... unchanged when a ' or a [ stands in it (C:\Users\O'Brien).
+native() { if command -v cygpath >/dev/null 2>&1; then cygpath -am -- "$1"; else printf '%s\n' "$1"; fi; }
 # skills/codex-bridge/pyr.sh -> the plugin's root, where runs/ and settings.json live.
-PLUGIN_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+PLUGIN_ROOT="$(native "$(cd "$(dirname "$0")/../.." && pwd)")"
 # The card writes settings.json as one line of JSON, letters only in the values.
 PICKED="$(sed -n 's/.*"codexEffort":"\([a-z]*\)".*/\1/p' "$PLUGIN_ROOT/settings.json" 2>/dev/null | head -1)"
 EFFORT="${PICKED:-${CODEX_BRIDGE_EFFORT:-high}}"
@@ -47,8 +49,8 @@ if [ -n "$ACCOUNT" ] && [ "$ACCOUNT" != main ]; then
 else
   ACCOUNT=main
   ACCOUNT_HOME="${CODEX_HOME:-$HOME/.codex}"
-  command -v cygpath >/dev/null 2>&1 && ACCOUNT_HOME="$(cygpath -u "$ACCOUNT_HOME")"
 fi
+ACCOUNT_HOME="$(native "$ACCOUNT_HOME")"
 # What the card shows: the account's name, or for Codex's own sign-in its plan (plus, team...).
 ACCOUNT_LABEL="$ACCOUNT"
 if [ "$ACCOUNT" = main ] && command -v node >/dev/null 2>&1; then
@@ -59,6 +61,7 @@ fi
 case "$SANDBOX" in read-only|workspace-write) ;; *) echo "sandbox must be read-only or workspace-write" >&2; exit 2 ;; esac
 [ -f "$BRIEF" ] || { echo "brief file not found: $BRIEF" >&2; exit 2; }
 [ -d "$WORKDIR" ] || { echo "workdir not found: $WORKDIR" >&2; exit 2; }
+WORKDIR="$(native "$WORKDIR")"
 
 # CODEX_BIN, else the Codex desktop app's bundled CLI on Windows (it is often
 # newer than an old npm install), else `codex` on PATH.
@@ -77,11 +80,11 @@ case "$CX" in
 esac
 
 # "sol" or "astra" becomes that family's newest version on this account.
-MODEL="$(printf %s "${CODEX_BRIDGE_MODEL:-sol}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-80)"; MODEL_NOTE=""
+MODEL="$(printf %s "${CODEX_BRIDGE_MODEL:-sol}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-80)"; MODEL_NOTE=""; DEAD_PROXY=""
 if command -v node >/dev/null 2>&1; then
   while IFS='=' read -r key value; do
-    case "$key" in MODEL) MODEL="$value" ;; NOTE) MODEL_NOTE="$value" ;; esac
-  done < <(bash "$(dirname "$0")/models.sh" codex "$MODEL" --account "$ACCOUNT" --home "$ACCOUNT_HOME" --bin "$CX" 2>/dev/null | tr -d '\r')
+    case "$key" in MODEL) MODEL="$value" ;; NOTE) MODEL_NOTE="$value" ;; PROXY) DEAD_PROXY="$value" ;; esac
+  done < <(bash "$(dirname "$0")/models.sh" codex "$MODEL" --account "$ACCOUNT" --home "$ACCOUNT_HOME" --bin "$(native "$CX")" 2>/dev/null | tr -d '\r')
 elif [[ "$MODEL" =~ ^[a-z]+$ ]]; then
   # no Node.js: the highest version of the family that Codex's own list offers
   NEWEST="$("$CX" debug models 2>/dev/null </dev/null | tr -d '\r\n' | sed 's/"slug"/\
@@ -91,25 +94,27 @@ fi
 case "$MODEL" in *[-.0-9]*) ;; *) echo "could not turn \"$MODEL\" into a model name; install Node.js, or set CODEX_BRIDGE_MODEL to an exact one" >&2; exit 2 ;; esac
 
 RUN="$PLUGIN_ROOT/runs/$(date +%Y%m%d-%H%M%S)-$$"
-mkdir -p "$RUN" && cp -- "$BRIEF" "$RUN/brief.md" || { echo "could not set up $RUN" >&2; exit 2; }
+# briefs and replies are for nobody else on this computer to read
+(umask 077; mkdir -p "$RUN") && cp -- "$BRIEF" "$RUN/brief.md" || { echo "could not set up $RUN" >&2; exit 2; }
 
-# First non-empty line of the brief, made safe for JSON, as the job's title.
-TITLE="$(grep -m1 -v '^[[:space:]]*$' "$RUN/brief.md" | tr '\t' ' ' | tr -d '\000-\037"\134' | cut -c1-90)"
+# First non-empty line of the brief, made safe for JSON, as the job's title. Outside macOS cut counts bytes: half a letter at its end goes.
+TITLE="$(grep -m1 -v '^[[:space:]]*$' "$RUN/brief.md" | tr '\t' ' ' | tr -d '\000-\037"\134' | cut -c1-90 | LC_ALL=C sed -E $'s/([\300-\337]|[\340-\357][\200-\277]?|[\360-\367][\200-\277]{0,2})$//')"
 # shellcheck source=project.sh
 . "$(dirname "$0")/project.sh"
 bridge_brief "$RUN/brief.md" "$RUN/sent.md"
 START=$(date +%s)
+RUN_PID="$(bridge_pid)"
 write_status() { # state exit
-  printf '{"provider":"codex","chat":"%s","origin":"%s","session":"%s","model":"%s","effort":"%s","account":"%s","title":"%s","workdir":"%s","startedAt":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
+  printf '{"provider":"codex","chat":"%s","origin":"%s","session":"%s","model":"%s","effort":"%s","account":"%s","title":"%s","workdir":"%s","startedAt":%s,"pid":%s,"state":"%s","exit":%s,"endedAt":%s}\n' \
     "$(printf %s "${CLAUDE_CODE_SESSION_ID:-}" | tr -cd 'A-Za-z0-9_-' | cut -c1-80)" "$(printf %s "${BRIDGE_ORIGIN:-claude}" | tr -cd "a-z")" "$SESSION" "$(printf %s "$MODEL" | tr -d '\000-\037"\134')" "$(printf %s "$EFFORT" | tr -d '\000-\037"\134')" "$ACCOUNT_LABEL" "$TITLE" \
-    "$(basename -- "$WORKDIR" | tr -d '\000-\037"\134')" "$START" "$1" "$2" \
+    "$(basename -- "$WORKDIR" | tr -d '\000-\037"\134')" "$START" "$RUN_PID" "$1" "$2" \
     "$([ "$1" = running ] && echo null || date +%s)" > "$RUN/status.json.tmp" && mv -f "$RUN/status.json.tmp" "$RUN/status.json"
 }
 
 # Session ids are letters, digits and dashes; anything else is dropped.
 RESUME="$(printf %s "${CODEX_BRIDGE_RESUME:-}" | tr -cd 'A-Za-z0-9-')"
 # A conversation lives in the sign-in folder it started in: one from another account starts afresh.
-if [ -n "$RESUME" ] && [ -z "$(find "$ACCOUNT_HOME/sessions" -name "*$RESUME*" -print -quit 2>/dev/null)" ]; then
+if [ -n "$RESUME" ] && [ -z "$(find "$ACCOUNT_HOME/sessions" -name "*$RESUME*" 2>/dev/null | head -n 1)" ]; then
   echo "note: that conversation belongs to another Codex account, so this one starts a new conversation on $ACCOUNT_LABEL" >&2
   RESUME=""
 fi
@@ -153,10 +158,14 @@ esac
 bridge_flow_start codex || bridge_flow_paused_exit
 write_status running null
 if [ "${FLOW_ACTIVE:-0}" = 1 ]; then
-  BRIDGE_FLOW_ID="$FLOW_ID" node "$(dirname "$0")/flowtail.mjs" "$RUN/log.txt" "$FLOW_WORKDIR" "$BRIDGE_STEP" &
+  BRIDGE_FLOW_ID="$FLOW_ID" BRIDGE_RUNNER_PID="$(bridge_own_pid)" node "$PLUGIN_ROOT/skills/codex-bridge/flowtail.mjs" "$RUN/log.txt" "$(native "$FLOW_WORKDIR")" "$BRIDGE_STEP" &
   FLOWTAIL_PID=$!
 fi
-if [ -n "$RESUME" ]; then
+if [ -n "$DEAD_PROXY" ]; then
+  # Codex itself would wait for that program for ever, without a word.
+  FLOW_WHY="Codex goes through a program on this computer ($DEAD_PROXY) that is not running"
+  printf '%s.\n' "$FLOW_WHY" > "$RUN/log.txt"; false
+elif [ -n "$RESUME" ]; then
   # resume takes no -C/-s: run it from the workdir and pass the sandbox as a setting.
   (cd "$WORKDIR" && "$CX" exec resume "$RESUME" --skip-git-repo-check \
     -m "$MODEL" -c model_reasoning_effort="$EFFORT" -c sandbox_mode="\"$SANDBOX\"" \
@@ -184,7 +193,9 @@ else
   echo "NO RESULT. Last log lines:"
   grep -v '^[[:space:]]*$' "$RUN/log.txt" | tail -12 | cut -c1-300
 fi
-if [ "$CODE" != 0 ] && grep -Eiq '426 Upgrade Required|connection refused|ECONNREFUSED|127\.0\.0\.1|localhost:[0-9]+' "$RUN/log.txt"; then
+if [ -n "$DEAD_PROXY" ]; then
+  echo "Hint: $FLOW_WHY. Start it, pick another account in Bridge, or send these jobs straight to ChatGPT with CODEX_BRIDGE_BASE_URL=https://chatgpt.com/backend-api/codex"
+elif [ "$CODE" != 0 ] && grep -Eiq '426 Upgrade Required|connection refused|ECONNREFUSED|127\.0\.0\.1|localhost:[0-9]+' "$RUN/log.txt"; then
   echo "Hint: Codex may be routed through a local proxy (openai_base_url in ~/.codex/config.toml). To go straight to ChatGPT for these jobs, set CODEX_BRIDGE_BASE_URL=https://chatgpt.com/backend-api/codex"
 fi
 exit $CODE

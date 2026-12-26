@@ -5,20 +5,28 @@
 // right holds the selected step, an agent's page, or the settings.
 
 import { stagesFor, type Size } from '../../../../core/console'
-import { fold, LANE, LANES, type Lane, type Step } from '../../../../core/flow'
-import { accountWords, gateLeft, gateOptions, type Flow, type Frame, type Pane } from './controller'
+import { fell, fold, LANE, LANES, type Lane, type Step } from '../../../../core/flow'
+import { leadOf, LEADS } from '../../../../core/workflow'
+import { accountWords, clock, folderName, gateLeft, gateOptions, LOOKS, lostWord, nextLook, readiness, saying, sentWords, stampOf, type Flow, type Frame, type Pane } from './controller'
+import { around, Read, spotOf, type Spot } from './read'
 import { StepsEditor } from './steps'
 import { TabStrip, tabKey } from './tabs'
 import {
-  cap, CLAY_UI, clamp, clockSvg, DEEP, ease, easeInOut, elapsed, esc, faceSvg, failSvg, FILL, frame, linePath, loopSvg,
-  meterSvg, NAME, NS, place, seedFrom, setFrame, setWorking, sizeFrame, tickSvg, took, wipe, INK, type Fill, type Frame as InkFrame,
+  backSvg, cap, CLAY_UI, clamp, clockSvg, DEEP, ease, easeInOut, elapsed, esc, faceSvg, failSvg, FILL, frame, linePath, loopSvg,
+  meterSvg, NAME, NS, place, restSvg, seedFrom, setFrame, setWorking, sizeFrame, tickSvg, took, wipe, INK, linesIn, type Fill, type Frame as InkFrame,
 } from './ink'
+import { calm } from '../house/motion'
 
 /** Seconds a notice under the box stays. */
 const NOTICE_S = 6
 
 const GAP_Y = 44
+/** The title of a card in the narrowest window (styles.css, .is-tight). */
+const TIGHT_FONT = "700 12.6px Literata, Georgia, serif"
+const NOTE_FONT = "12.3px 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif"
 const LIVE_H = 46
+/** What a step at work says of itself, as words that go on; a count stands as it is. */
+const going = (s: Step) => { const said = cap(saying(s)); return said && !/\d|[.…!?]$/.test(said) ? `${said}…` : said }
 const EDGE_TIME = 0.5
 const isWork = (s: Step) => s.kind !== 'gate' && s.kind !== 'steer'
 /** What a card has to be built as: its kind, its lane, and for a review whether it needs a real yes. */
@@ -99,6 +107,7 @@ export class DrawnView {
   private readonly tabStrip: TabStrip
   /** The step editor, over the page while open. */
   private readonly stepsEditor: StepsEditor
+  private readonly read: Read
 
   constructor(private readonly root: HTMLElement, private readonly flow: Flow) {
     root.classList.add('theme-drawn')
@@ -107,7 +116,7 @@ export class DrawnView {
     // the workflows' tabs, after the name (the shown tab says the workflow's title)
     const tabHost = div('d-flowtabs', '')
     top.append(tabHost)
-    this.tabStrip = new TabStrip(tabHost, flow, 'drawn')
+    this.tabStrip = new TabStrip(tabHost, flow, 'drawn', () => this.input.focus())
     this.stepsEditor = new StepsEditor(root, flow, 'drawn')
     const tag = (key: string, cls = 'd-tag'): Tag => {
       // only the tags that do something are buttons
@@ -162,15 +171,26 @@ export class DrawnView {
     this.page.append(top, this.board, this.sheet, this.steer)
     root.append(this.page)
     this.input.value = flow.input
+    this.read = new Read(flow, () => this.written())
     this.layout()
     this.wire()
     this.input.focus()
   }
 
+  /** What is read and written here: the line one types on, a review that waits, the words on the sheet, then the cards, lane by lane. */
+  private written(): (Spot | null)[] {
+    const board = spotOf(this.board), cards = [...this.cards].map(([id, card]) => ({ s: this.shown?.get(id), at: around([spotOf(card.el)], board) }))
+    const said = [...this.sheet.querySelectorAll('button, .d-sheet-body *')].filter(el => !el.childElementCount || el.tagName === 'BUTTON').map(spotOf)
+    const lanes = new Set(cards.map(({ s }) => s?.lane))
+    return [spotOf(this.root.querySelector('.steps')), spotOf(this.tabStrip.list), spotOf(this.steer.querySelector('.d-steer-box')), ...cards.flatMap(({ s, at }) => (s?.state === 'waiting' ? [at] : [])), around(said, spotOf(this.sheet)), ...[...lanes].map(lane => around(cards.flatMap(({ s, at }) => (s?.lane === lane && s?.state !== 'waiting' ? [at] : []))))]
+  }
+  private shown: Map<string, Step> | null = null
+
   destroy() {
     for (const off of this.off) off()
     this.tabStrip.destroy()
     this.stepsEditor.destroy()
+    this.read.end()
     this.root.classList.remove('theme-drawn')
     this.page.remove()
   }
@@ -193,9 +213,11 @@ export class DrawnView {
     place(this.flowEl, { width: this.boardW })
     place(this.sheet, { width: this.sheetW })
     this.root.classList.toggle('is-narrow', this.cardW < 215)
+    this.root.classList.toggle('is-tight', this.tight)
+    this.root.classList.toggle('is-small', w < 1000)
     this.edgesSvg.setAttribute('width', String(this.boardW))
     this.edgesSvg.setAttribute('height', '6000')
-    // rules and lane separators
+    // lane separators
     this.board.querySelector('.d-rules')?.remove()
     seedFrom('rules')
     const rules = document.createElementNS(NS, 'svg')
@@ -203,7 +225,6 @@ export class DrawnView {
     rules.setAttribute('width', String(this.boardW))
     rules.setAttribute('height', String(h))
     rules.innerHTML = [1, 2, 3].map(i => `<path d="${linePath(22 + this.laneW * i, 0, 22 + this.laneW * i, h, 1.1, 34)}" fill="none" stroke="#cdc8bc" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="2 7"/>`).join('')
-      + `<path d="${linePath(18, 73, this.boardW - 4, 73, 0.9, 60)}" fill="none" stroke="${INK}" stroke-opacity=".35" stroke-width="1.1" stroke-linecap="round"/>`
     this.board.prepend(rules)
     // lane heads
     this.heads.replaceChildren()
@@ -240,18 +261,41 @@ export class DrawnView {
     return 22 + this.laneW * (i + 0.5)
   }
 
+  /** Lanes so close that a title has no whole word beside its mark: it goes on under the mark, over the whole card. */
+  private get tight() { return this.cardW < 150 }
+
+  private readonly ruler = document.createElement('canvas').getContext('2d')!
+  private readonly wrapped = new Map<string, number>()
+  private linesOf(text: string, font: string, room: number, most: number, start = 0) {
+    const key = `${font} ${room} ${text}`, known = this.wrapped.get(key)
+    if (known) return known
+    this.ruler.font = font
+    const lines = linesIn(text, room, most, start, part => this.ruler.measureText(part).width)
+    if (document.fonts.check(font)) this.wrapped.set(key, lines)
+    return lines
+  }
+
   /** A title too long for one line on this card wraps to a second (the card grows to fit it). */
   private titleLines(s: Step) {
+    if (this.tight) return this.linesOf(cap(s.title ?? ''), TIGHT_FONT, this.cardW - 20, 3, 21)
     const room = this.cardW - 30 - 28 - (this.cardW < 215 ? 0 : 36)
     return (s.title ?? '').length * 7.4 > room ? 2 : 1
   }
 
   private heightOf(s: Step, t: number) {
-    return s.kind === 'gate' ? 128 : s.kind === 'steer' ? 58 : 70 + (this.titleLines(s) - 1) * 17 + LIVE_H * liveK(s, t)
+    // answered: the place of the answers closes, here at once, not only when whoever asked has read it
+    return s.kind === 'gate' ? 128 - 43 * (s.state === 'waiting' && !this.flow.told(s) ? 0 : ease(clamp((t - (this.toldAt.get(`${s.id}@${s.t0}`) ?? s.t1 ?? 0)) / 0.4))) : s.kind === 'steer' ? 42 + 16 * this.linesOf(s.summary ?? '', NOTE_FONT, this.widthOf(s) - (this.tight ? 21 : 39), this.tight ? 3 : 2) : (this.tight ? 60 + this.titleLines(s) * 16 : 53 + this.titleLines(s) * 17) + LIVE_H * liveK(s, t)
   }
 
+  private readonly toldAt = new Map<string, number>()
+
   private widthOf(s: Step) {
-    return s.kind === 'gate' ? Math.min(304, this.laneW * 2 - 20) : s.kind === 'steer' ? Math.min(206, this.cardW) : this.cardW
+    return s.kind === 'gate' ? Math.min(304, this.boardW - 60) : s.kind === 'steer' ? Math.min(206, this.cardW) : this.cardW
+  }
+
+  /** The lanes a card lies over: a review is wider than your own. */
+  private lanesOf(s: Step): Lane[] {
+    return s.kind === 'gate' ? LANES.filter(lane => this.laneX(LANE[lane]) - this.cardW / 2 < 32 + this.widthOf(s) + 6) : [s.lane]
   }
 
   /**
@@ -265,11 +309,12 @@ export class DrawnView {
     const rowOf = new Map<string, number>()
     for (const s of order) {
       const last = rows[rows.length - 1]
-      const joins = last && s.t0 - last.t0 < 5 && !last.lanes.has(s.lane) && !s.after.some(id => last.ids.has(id)) && s.kind !== 'steer'
+      const lanes = this.lanesOf(s)
+      const joins = last && s.t0 - last.t0 < 5 && !lanes.some(lane => last.lanes.has(lane)) && !s.after.some(id => last.ids.has(id)) && s.kind !== 'steer'
       const row = joins ? last : { t0: s.t0, ids: new Set<string>(), lanes: new Set<Lane>(), h: 0 }
       if (!joins) rows.push(row)
       row.ids.add(s.id)
-      row.lanes.add(s.lane)
+      for (const lane of lanes) row.lanes.add(lane)
       row.h = Math.max(row.h, this.heightOf(s, t))
       rowOf.set(s.id, rows.length - 1)
     }
@@ -330,14 +375,14 @@ export class DrawnView {
       else if (ctrl && event.key.toLowerCase() === 't') { event.preventDefault(); void flow.nextTheme() }
       else if (ctrl && event.key === ',') { event.preventDefault(); flow.setPane('settings') }
       else if (event.key === 'Escape') {
-        if (this.input.value) { this.input.value = ''; flow.input = ''; void flow.release() }
+        if (this.input.value) { flow.clear(); this.input.value = flow.input }
         else if (flow.pinned) flow.select(null)
         else flow.setPane('detail')
       }
     })
     on(this.input, 'keydown', event => {
-      // Ctrl+Tab picks a tab (the window's handler); Tab alone picks who the box goes to
-      if (event.key === 'Tab' && !(event.ctrlKey || event.metaKey)) { event.preventDefault(); flow.cycleTarget(); this.input.value = flow.input }
+      // Ctrl+Tab picks a tab (the window's handler); Tab alone picks who the box goes to; Shift+Tab leaves it, for the answers and the pages
+      if (event.key === 'Tab' && !(event.shiftKey || event.ctrlKey || event.metaKey)) { event.preventDefault(); flow.cycleTarget(); this.input.value = flow.input }
       else if (event.key === 'Enter') { event.preventDefault(); this.send(flow.frame()) }
     })
     on(this.live, 'click', () => flow.select(null))
@@ -406,12 +451,14 @@ export class DrawnView {
     if (act === 'mode') void flow.api.setMode(st.mode === 'workspace-write' ? 'read-only' : 'workspace-write')
     if (act === 'codex-account') void flow.api.codexAccountNext()
     if (act === 'flow' && value) void flow.api.showFlow(value)
+    if (act === 'lead') { const lead = LEADS[(LEADS.indexOf(leadOf(flow.settings?.workflow)) + 1) % LEADS.length]!; void flow.setLead(lead) }
     if (act === 'steps') flow.openSteps()
+    if (act === 'again') void flow.again().then(() => { this.input.value = flow.input; this.input.focus() })
   }
 
   // ---------------------------------------------------------------- draw
 
-  render() {
+  render(): number {
     this.layout()
     const flow = this.flow
     const frame = flow.frame()
@@ -420,12 +467,14 @@ export class DrawnView {
     this.stepsEditor.render()
     // with several tabs, the tabs say who works: the top bar gives them the room of its own status and look tags
     this.root.classList.toggle('has-tabs', flow.tabs.length > 1)
+    flow.hears(frame)
     const steps = frame.steps
     const box = this.placeAll(steps, t)
     const target = this.scrollAt(t)
     this.back = Math.min(this.back, target)
     const scroll = Math.max(0, target - this.back)
     this.flowEl.style.transform = `translateY(${(-scroll).toFixed(2)}px)`
+    this.heads.classList.toggle('over', scroll > 1)
 
     // another folder or another flow: start from a clean page, so nothing is reused under the same id
     const context = `${flow.settings?.workdir ?? ''}|${flow.info?.id ?? ''}`
@@ -448,6 +497,9 @@ export class DrawnView {
     this.drawHeads(frame)
     this.drawSteer(frame)
     this.drawSheet(frame)
+    this.shown = steps
+    this.read.tell()
+    return flow.still(frame) ? 1000 : 0
   }
 
   private drawEdges(steps: Map<string, Step>, box: Map<string, Box>, t: number) {
@@ -485,7 +537,7 @@ export class DrawnView {
       edge.head.setAttribute('stroke-dashoffset', (1 - ease(clamp((t - s.t0 - EDGE_TIME * 0.75) / 0.15))).toFixed(3))
       // while the step works, a bead keeps running down the line into it
       if (edge.pulse) {
-        const lk = liveK(s, t)
+        const lk = calm() ? 0 : liveK(s, t)
         edge.pulse.setAttribute('opacity', lk.toFixed(3))
         const path = edge.lines[edge.lines.length - 1]
         if (lk > 0 && path) {
@@ -532,7 +584,7 @@ export class DrawnView {
       el.innerHTML = `<div class="d-gate-head"><svg class="d-clock" viewBox="0 0 46 46" width="46" height="46"></svg><div><div class="d-ttl wipe"></div><div class="d-sum wipe"></div></div></div>
         <div class="d-acts">${gateOptions(s, this.flow.paused).map(o => `<button class="d-btn" data-answer="${o.answer}">${esc(cap(o.word))}</button>`).join('')}</div>`
     } else if (s.kind === 'steer') {
-      el.innerHTML = `<div class="wipe"><b>You → ${esc(NAME[(s.to as Lane) ?? 'claude'] ?? s.to)}</b></div><div class="d-sum wipe"></div>`
+      el.innerHTML = `<div class="wipe"><b>${this.tight ? '' : 'You '}→ ${esc(NAME[(s.to as Lane) ?? 'claude'] ?? s.to)}</b></div><div class="d-sum wipe"></div>`
     } else {
       el.innerHTML = `<div class="d-row1"><svg class="d-markico" viewBox="0 0 22 22" width="20" height="20"></svg><span class="d-ttl wipe"></span><span class="d-st"></span></div><div class="d-sum wipe"></div>
         <div class="d-live"><div class="d-act"><span class="d-dot"></span><span class="d-act-text"></span></div><div class="d-meter"><span class="d-bar"></span><span class="d-count"></span></div></div>`
@@ -588,7 +640,9 @@ export class DrawnView {
     const titleAt = s.t1 !== undefined ? Math.max(s.t1, tNode) : tNode
     this.setText(card, 'title', card.title, cap(s.title))
     if (card.title) wipe(card.title, ease(clamp((t - titleAt - (titleAt === tNode ? 0.3 : 0)) / 0.35)))
-    const words = s.kind === 'gate' ? s.summary ?? '' : working ? `${cap(s.words ?? 'starting')}…` : cap(s.summary ?? '')
+    const told = s.kind === 'gate' && s.state === 'waiting' ? this.flow.told(s) : null, answer = told ?? s.answer
+    if (told && !this.toldAt.has(`${s.id}@${s.t0}`)) this.toldAt.set(`${s.id}@${s.t0}`, t)
+    const words = s.kind === 'gate' ? [stampOf(s, answer), s.summary].filter(Boolean).join(' · ') : working ? going(s) || (s.action || s.logs.length || s.progress || s.meter ? 'Working…' : 'Starting…') : cap(s.summary ?? '')
     const wordsAt = working ? Math.max(s.tWords ?? 0, tNode) : titleAt
     this.setText(card, 'sum', card.sum, words)
     if (card.sum) wipe(card.sum, ease(clamp((t - wordsAt - (wordsAt === tNode ? 0.45 : 0.05)) / 0.45)))
@@ -604,7 +658,9 @@ export class DrawnView {
       card.live.style.height = `${(LIVE_H * lk).toFixed(1)}px`
       card.live.style.opacity = clamp(lk * 1.4 - 0.2).toFixed(3)
       if (lk > 0) {
-        this.setText(card, 'act', card.act, s.action ?? 'Starting…')
+        // until it does something of its own there is nothing to tell here: the words above say it
+        card.act?.parentElement?.classList.toggle('none', !s.action)
+        this.setText(card, 'act', card.act, s.action ?? '')
         if (card.act) wipe(card.act, ease(clamp((t - Math.max(s.tAction ?? 0, tNode + 0.3)) / 0.35)))
         if (card.bar) card.bar.innerHTML = meterSvg(s.id, s.lane, s.meter, t - tNode, Math.min(132, b.w - 96))
         const [n, of, unit] = s.meter ?? [null, null, '']
@@ -613,9 +669,11 @@ export class DrawnView {
     }
     if (card.clock) {
       const left = gateLeft(s, t)
-      if (s.state === 'waiting' && left !== null && typeof s.wait === 'number') card.clock.innerHTML = clockSvg(left, clamp(((s.until ?? t) - t) / s.wait))
+      const mark = (k: number) => (answer === 'steer' ? backSvg() : answer === 'decline' ? (s.noAuto ? restSvg() : failSvg()) : s.state === 'failed' ? failSvg() : tickSvg(k))
+      if (told) card.clock.innerHTML = `<g transform="translate(1 1) scale(2)">${mark(1)}</g>`
+      else if (s.state === 'waiting' && left !== null && typeof s.wait === 'number') card.clock.innerHTML = clockSvg(left > 99 ? `${Math.ceil(left / 60)}m` : left, clamp(((s.until ?? t) - t) / s.wait))
       else if (s.state === 'waiting') card.clock.innerHTML = clockSvg(s.paused ? '||' : '?', 1)
-      else card.clock.innerHTML = `<g transform="translate(1 1) scale(2)">${s.state === 'failed' ? failSvg() : tickSvg(s.t1 !== undefined ? ease(clamp((t - s.t1) / 0.45)) : 1)}</g>`
+      else card.clock.innerHTML = `<g transform="translate(1 1) scale(2)">${mark(s.t1 !== undefined ? ease(clamp((t - s.t1) / 0.45)) : 1)}</g>`
       card.clock.style.opacity = String(clamp((since - 0.3) / 0.25))
       const words = gateOptions(s, this.flow.paused)
       card.btns.forEach((btn, i) => {
@@ -624,8 +682,10 @@ export class DrawnView {
         const f = card!.btnFrames[i]
         if (f) { sizeFrame(f, btn.offsetWidth || 70, 29); setFrame(f, since - 0.55 - i * 0.08) }
         wipe(btn, ease(clamp((since - 0.55 - i * 0.08) / 0.3)))
-        btn.disabled = s.state !== 'waiting'
-        btn.style.opacity = s.state === 'waiting' ? '' : String(0.3 + 0.7 * (1 - clamp((t - (s.t1 ?? t)) / 0.4)))
+        btn.disabled = s.state !== 'waiting' || told !== null
+        const gone = told ? 1 : s.state === 'waiting' ? 0 : clamp((t - (s.t1 ?? 0)) / 0.25)
+        btn.style.opacity = gone ? String(1 - gone) : ''
+        btn.style.visibility = gone >= 1 ? 'hidden' : ''
       })
     }
   }
@@ -649,27 +709,34 @@ export class DrawnView {
     const flow = this.flow
     const t = frame.now
     const info = flow.info
-    this.setTag(this.tags.task, info ? cap(info.title) : flow.settings?.workdir ? 'No workflow yet' : 'Pick a folder…', null, 0)
+    this.setTag(this.tags.task, info ? cap(info.title) : flow.settings?.workdir ? cap(flow.sent(t)?.text ?? 'No workflow yet') : 'Pick a folder…', null, 0)
     this.tags.task.el.classList.toggle('is-link', !flow.settings?.workdir)
     const size = (info?.size ?? null) as Size | null
     this.setTag(this.tags.size, size ? cap(size) : '', size ? 'manila' : null, 70)
     const phases = stagesFor(size && ['small', 'medium', 'large'].includes(size) ? size : 'large', flow.settings?.workflow)
-    const stepWords = frame.phase >= 0 ? `${frame.phase + 1}/${phases.length} · ${phases[frame.phase]?.label ?? ''}` : ''
-    this.setTag(this.tags.step, stepWords, frame.phase >= 0 ? 'oat' : null, Math.round(36 + stepWords.length * 6.6))
+    const narrow = this.width < 1000
+    const over = info?.state === 'done'
+    const stepWords = over ? (fell(frame.steps, flow.end) ? 'Stopped' : 'Finished') : frame.phase < 0 ? '' : `${Math.min(frame.phase, phases.length - 1) + 1}/${phases.length}${narrow ? '' : ` · ${phases[Math.min(frame.phase, phases.length - 1)]?.label ?? ''}`}`
+    this.setTag(this.tags.step, stepWords, stepWords ? 'oat' : null, Math.round(36 + stepWords.length * 6.6))
     const gate = frame.gate
     let text = '', fill: Fill | null = null, wiggle = 0
-    if (gate) {
+    const told = flow.told(gate)
+    if (gate && told) {
+      fill = 'sheet'
+      text = stampOf(gate, told)
+    } else if (gate) {
       fill = 'gold'
       const left = gateLeft(gate, t)
-      text = gate.noAuto ? 'Your yes is needed' : left === null ? 'Waiting for you · paused' : `Waiting for you · carries on in 0:${String(left).padStart(2, '0')}`
+      text = narrow ? (left === null ? 'Your turn' : `Your turn · ${clock(left)}`) : gate.noAuto ? 'Your yes is needed' : left === null ? 'Waiting for you · paused' : `Waiting for you · carries on in ${clock(left)}`
       const age = t - tNodeOf(gate)
-      wiggle = age > 0 && age < 0.9 ? Math.sin(age * 34) * 3.2 * (1 - age / 0.9) : 0
+      wiggle = age > 0 && age < 0.9 && !calm() ? Math.sin(age * 34) * 3.2 * (1 - age / 0.9) : 0
     } else if (frame.running.length) { fill = 'sheet'; text = `${frame.running.length} working` }
     this.tags.status.el.classList.toggle('is-link', Boolean(gate))
-    this.setTag(this.tags.status, text, fill, gate ? (gate.noAuto ? 160 : 270) : 96)
+    this.setTag(this.tags.status, text, fill, gate && !told ? (narrow ? 122 : gate.noAuto ? 160 : 270) : 96)
     this.tags.status.el.style.transform = `rotate(${(-1 + wiggle).toFixed(2)}deg)`
-    this.setTag(this.tags.pause, flow.paused ? 'Resume' : 'Pause', flow.paused ? 'clay' : 'sheet', 72)
-    this.setTag(this.tags.theme, 'Terminal look', 'sheet', 108)
+    // nothing to pause without a workflow; the other look is in Settings too, so a narrow window leaves it there
+    this.setTag(this.tags.pause, flow.paused ? 'Resume' : 'Pause', flow.paused ? 'clay' : info && !over ? 'sheet' : null, 72)
+    this.setTag(this.tags.theme, `${LOOKS[nextLook(flow.settings?.theme)]} look`, narrow ? null : 'sheet', 104)
   }
 
   private drawHeads(frame: Frame) {
@@ -679,9 +746,11 @@ export class DrawnView {
       const who = LANES[i]!
       const mine = all.filter(s => s.lane === who)
       let word = 'idle'
-      if (who === 'you') word = frame.gate ? 'your turn' : this.flow.info ? 'watching' : 'idle'
+      const asked = frame.gate && !this.flow.told(frame.gate), last = mine.length ? mine.reduce((a, b) => (b.t0 >= a.t0 ? b : a)) : null
+      if (who === 'you') word = asked ? 'your turn' : this.flow.info ? 'watching' : 'idle'
       else if (mine.some(s => s.state === 'running')) word = 'working'
-      else if (who === 'claude' && frame.gate && !frame.gate.noAuto) word = this.headW >= 180 ? 'waits on you' : 'waits'
+      else if (last?.state === 'failed') word = lostWord(last).toLowerCase()
+      else if (who === this.flow.lead && asked && !frame.gate?.noAuto) word = this.headW >= 180 ? 'waits on you' : 'waits'
       else if (mine.length) word = this.headW >= 180 ? 'done for now' : 'done'
       if (h.word !== word) { h.before = h.word; h.word = word; h.changed = t; h.state.textContent = word }
       wipe(h.state, ease(clamp((t - h.changed) / 0.3)))
@@ -699,7 +768,7 @@ export class DrawnView {
     const t = frame.now
     const who = flow.target()
     // while a timed review waits, plain text goes to it
-    const review = Boolean(frame.gate && !frame.gate.noAuto && who === 'claude')
+    const review = flow.toReview(frame.gate)
     const key = review ? 'review' : who
     if (key !== this.toWho) {
       this.toWho = key as Lane
@@ -708,9 +777,11 @@ export class DrawnView {
       this.toFrame = frameTag(this.toEl, review ? 'you' : who, review ? 'gold' : undefined)
     }
     if (this.toFrame) setFrame(this.toFrame, 2)
+    flow.refill()
     if (this.input.value !== flow.input) this.input.value = flow.input
     const starts = !flow.info || flow.info.state === 'done'
-    const placeholder = frame.gate?.noAuto ? 'Choose Yes or Not now above' : frame.gate ? 'Type a change to this review…' : starts ? 'What should the workflow do? Enter starts it…' : 'Steer the work, or @Gemini, @Codex to ask one directly…'
+    const gate = flow.told(frame.gate) ? null : frame.gate
+    const placeholder = !flow.settings?.workdir ? 'Pick a folder first' : gate?.noAuto ? 'Choose Yes or Not now above' : gate ? 'Type a change to this review…' : starts ? (this.width < 1000 ? 'What should the workflow do?' : 'What should the workflow do? Enter starts it…') : this.width < 1000 ? 'Steer the work…' : 'Steer the work, or @Gemini, @Codex to ask one directly…'
     if (this.input.placeholder !== placeholder) this.input.placeholder = placeholder
     const notice = flow.notice && t - flow.notice.at < NOTICE_S ? cap(flow.notice.text) : ''
     if (this.notice.textContent !== notice) this.notice.textContent = notice
@@ -734,14 +805,32 @@ export class DrawnView {
     this.live.style.display = flow.pinned && flow.pane === 'detail' ? '' : 'none'
     if (flow.pane === 'settings') return this.drawSettings()
     if (flow.pane !== 'detail') return this.drawAgent(frame, flow.pane)
+    // what was asked for and nobody has begun: what became of it, and the way to ask for something else
+    const asked = flow.pinned ? null : flow.sent(t)
+    if (asked) {
+      flow.hush()
+      const { kind, words } = sentWords(flow, flow.settings!, t)
+      this.html(`sent${asked.at}${words}`, `<div class="d-guide"><b>${esc(cap(asked.text))}</b><p class="conn ${kind === 'no' ? 'off' : 'on'}">${esc(words)}${/[.?!…]$/.test(words) ? '' : '.'}</p><button class="d-pick" data-act="again">Ask for something else</button></div>`)
+      return
+    }
+    // it is over: how it ended and what came of it; each step opens again with a click on its card
+    if (flow.end && flow.isOver(frame)) {
+      const { end, info } = flow, lost = fell(frame.steps, end)
+      this.html(`over${info!.id}${end.t}${lost}`, `<div class="who"><b>${esc(cap(info!.title))}</b></div><p class="d-over ${lost ? 'fell' : ''}">${lost ? 'Stopped' : 'Finished'}<span> · ${took(end.t - info!.t)}</span></p><div class="d-text">${esc(cap(end.summary ?? ''))}</div>`)
+      return
+    }
     const s = frame.focusId ? frame.steps.get(frame.focusId) : undefined
     if (!s && !flow.info) {
       // how it starts, and whether Claude Code is there to start it
-      const here = flow.settings?.claudeHere === true
-      this.html(`guide-${here}`, `<div class="d-guide"><b>No workflow yet.</b>`
-        + `<p>Type what it should do in the box below and press Enter. Claude sizes it and plans it, Gemini and Codex join, and each step appears on the board. It stops at a review for you.</p>`
-        + `<p>During a workflow the box steers Claude: it reads your note at its next step. @Codex or @Gemini asks one of them directly.</p>`
-        + `<p class="conn ${here ? 'on' : 'off'}">${here ? 'Claude Code is open in this folder.' : 'No Claude Code session in this folder yet: open one here first.'}</p></div>`)
+      if (!flow.settings) return
+      if (!flow.settings.workdir) {
+        this.html('guide-folder', '<div class="d-guide"><b>Where should they work?</b><button class="d-pick" data-act="folder">Pick a folder…</button></div>')
+        return
+      }
+      const { kind, words } = readiness(flow, flow.settings, t)
+      const here = kind !== 'no'
+      this.html(`guide-${words}`, `<div class="d-guide"><b>No workflow yet.</b>`
+        + `<p class="conn ${here ? 'on' : 'off'}">${words}.</p></div>`)
       return
     }
     if (!s) { this.html('empty', '<div class="d-empty">Each step opens here.</div>'); return }
@@ -778,12 +867,14 @@ export class DrawnView {
         body = `<div class="d-text">${esc(text)}</div>`
       }
       const head = `<div class="who"><span class="face">${faceSvg(s.lane)}</span><b class="wipe">${esc(cap(s.title))}</b><span class="when"></span></div>
-        <div class="sub wipe">${esc(cap(s.state === 'running' ? (s.words ?? 'starting') + '…' : s.summary ?? ''))}</div>
+        <div class="sub wipe">${esc(s.state === 'running' ? going(s) : cap(s.summary ?? ''))}</div>
         <div class="d-tabs">${tabs.map(([tab, word]) => `<button data-tab="${tab}" class="${tab === flow.tab ? 'on' : ''}">${word}</button>`).join('')}</div>`
       this.html(key, head + `<div class="log">${body}</div>`)
     }
-    const when = this.sheetBody.querySelector('.when')
-    if (when) when.textContent = s.state === 'running' ? elapsed(t - s.t0) : s.state === 'waiting' ? 'waiting' : s.t1 !== undefined ? took(s.t1 - s.t0) : ''
+    const when = this.sheetBody.querySelector('.when'), sub = this.sheetBody.querySelector('.sub')
+    // what it says of itself changes more often than the page is made anew
+    if (sub && s.state === 'running' && sub.textContent !== going(s)) sub.textContent = going(s)
+    if (when) when.textContent = s.state === 'running' ? elapsed(t - s.t0) : s.state === 'waiting' ? (flow.told(s) ? stampOf(s, flow.told(s)!) : 'waiting') : s.t1 !== undefined ? `${s.state === 'failed' ? `${lostWord(s)} · ` : ''}${took(s.t1 - s.t0)}` : ''
     const start = Math.max(frame.focusSince, s.t0)
     this.sheetBody.querySelectorAll<HTMLElement>('.who .wipe, .sub').forEach((el, i) => wipe(el, ease(clamp((t - start - i * 0.08) / 0.35))))
     this.sheetBody.querySelectorAll<HTMLElement>('.log .l').forEach((el, i) => {
@@ -825,16 +916,20 @@ export class DrawnView {
     if (key === this.sheetKey) return
     const row = (label: string, value: string, act: string, extra = '') => `<button class="d-set" data-act="${act}" ${extra}><span>${esc(label)}</span><b>${esc(value)}</b></button>`
     let html = '<div class="who"><b>Settings</b></div>'
-    html += row('Folder', st.workdir ?? 'None', 'folder')
-    for (const path of st.recent.filter(p => p !== st.workdir).slice(0, 4)) html += row('', path, 'recent', `data-value="${esc(path)}"`)
-    html += row('Look', st.theme === 'cli' ? 'Terminal' : 'Drawn', 'theme')
-    html += row('Companion', st.companion === 'auto' ? 'Shows while work runs' : st.companion === 'always' ? 'Always on' : 'Off', 'companion')
-    html += row('On top', st.pinned ? 'Yes' : 'No', 'pin')
+    html += row('Folder', st.workdir ? folderName(st.workdir) : 'None', 'folder')
+    for (const path of st.recent.filter(p => p !== st.workdir).slice(0, 4)) html += row('', folderName(path), 'recent', `data-value="${esc(path)}"`)
+    html += row('Look', LOOKS[st.theme], 'theme')
+    if (st.desk === false) html += `<div class="d-empty">${esc(st.deskNote ?? '')}</div>`
+    else {
+      html += row('Companion', st.companion === 'auto' ? 'Shows while work runs' : st.companion === 'always' ? 'Always on' : 'Off', 'companion')
+      html += row('On top', st.pinned ? 'Yes' : 'No', 'pin')
+    }
     html += row('Codex model', st.modelNames?.[st.codexModel] ?? st.codexModel, 'model')
     html += row('Codex effort', st.efforts.codex ?? 'Default', 'codex-effort')
     html += row('Codex edits', st.mode === 'workspace-write' ? 'May edit files' : 'Read only', 'mode')
     html += row('Codex account', accountWords(st, true), 'codex-account')
     html += row('Gemini effort', st.efforts.gemini ?? 'Default', 'gemini-effort')
+    html += row('Main AI', NAME[leadOf(st.workflow)], 'lead')
     html += row('Steps', 'Edit the steps ›', 'steps')
     if (st.bashError) html += `<div class="d-empty">${esc(st.bashError)}</div>`
     if (flow.flows.length > 1) {

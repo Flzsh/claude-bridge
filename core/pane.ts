@@ -9,7 +9,7 @@
 // SMIL inside its own frame, so it animates without being drawn again; its times are
 // fixed when the picture is made, and the picture is made again only when the flow changes.
 
-import { fold, focusAt, GAP, graphCell, LANES, layout, type FlowEvent, type Lane, type Step } from './flow'
+import { fell, fold, focusAt, GAP, graphCell, LANES, layout, type FlowEvent, type Lane, type Step } from './flow'
 import { boxPath, C, CLAY_UI, DEEP, esc, FILL, GHOST, INK, linePath, mix, NAME, seedFrom } from './paint'
 import type { Workflow } from './workflow'
 import { countdown, f, fit, MONO, SERIF, SIDEBAR_W, sidebarView, spinner, type FlowHead, type Look, type PhaseRow } from './sidebar'
@@ -42,6 +42,8 @@ export type PaneModel = {
   title: string
   size: string
   finished: boolean
+  /** It ended because its last work failed: over, but not finished. */
+  fell: boolean
   paused: boolean
   summary: string
   stages: PhaseRow[]
@@ -156,6 +158,7 @@ export function paneModel(events: readonly FlowEvent[], head: FlowHead | null, p
     title: view.title,
     size: head.size ?? 'large',
     finished: view.finished,
+    fell: view.fell,
     paused,
     summary: end?.summary ?? '',
     stages: view.phases,
@@ -212,7 +215,7 @@ export function paneAlt(m: PaneModel): string {
   const step = now ? `step ${m.stage + 1} of ${m.stages.length}, ${now.label}` : ''
   const d = m.detail
   const waiting = d?.gate && d.state === 'waiting'
-  const state = m.finished ? `finished${m.summary ? `: ${m.summary}` : ''}` : waiting ? `waiting for you: ${d.title}` : m.paused ? 'paused' : d ? `${NAME[d.lane]} ${d.title}` : 'between steps'
+  const state = m.finished ? `${m.fell ? 'stopped' : 'finished'}${m.summary ? `: ${m.summary}` : ''}` : waiting ? `waiting for you: ${d.title}` : m.paused ? 'paused' : d ? `${NAME[d.lane]} ${d.title}` : 'between steps'
   return [`Workflow: ${m.title}`, step, state].filter(Boolean).join('. ')
 }
 
@@ -587,7 +590,7 @@ function draw(m: PaneModel, skin: Skin, at: number, W: number, setting: Setting)
   // the head: the workflow's name, its size, and whether it runs
   const d = m.detail
   const waiting = Boolean(d?.gate && d.state === 'waiting')
-  const state: [string, string] = m.finished ? ['done', skin.green] : waiting ? ['your turn', skin.amber] : m.paused ? ['paused', skin.amber] : ['live', skin === drawn ? INK3 : C.claude]
+  const state: [string, string] = m.fell ? ['stopped', skin.red] : m.finished ? ['done', skin.green] : waiting ? ['your turn', skin.amber] : m.paused ? ['paused', skin.amber] : ['live', skin === drawn ? INK3 : C.claude]
   const stateW = state[0].length * skin.cw(sz.small)
   const live = state[0] === 'live'
   // the size and step count give way to the title where the pane is narrow
@@ -610,14 +613,14 @@ function draw(m: PaneModel, skin: Skin, at: number, W: number, setting: Setting)
     const xs = m.stages.map((_, i) => PAD + slot * (i + 0.5))
     const sy = y + 14
     body += skin.seg(xs[0]!, sy, xs[n - 1]!, sy, 'you').replace(/stroke="[^"]*"/, `stroke="${skin === cli ? C.rule : GHOST}"`)
-    const nowI = m.finished ? n - 1 : Math.max(0, m.stage)
+    const nowI = m.finished && !m.fell ? n - 1 : Math.max(0, m.stage)
     const colour = waiting ? skin.amber : skin.lane(d?.lane ?? 'claude')
     if (nowI > 0) body += skin.sweep(xs[0]!, sy, xs[nowI]!, colour, !m.finished, 'stages')
     // too narrow for every name: numbers alone, and the name of the step it is at, whole
     const numbersOnly = chars(slot - 6, 10.5) < 7
     m.stages.forEach((st, i) => {
       const x = xs[i]!
-      body += skin.node(x, sy, st.state === 'now' ? (waiting ? 'gate' : 'now') : st.state, st.state === 'now' && waiting ? ['you'] : st.lanes, `stage${i}`)
+      body += skin.node(x, sy, st.state === 'now' ? (waiting ? 'gate' : m.fell ? 'failed' : 'now') : st.state, st.state === 'now' && waiting ? ['you'] : st.lanes, `stage${i}`)
       const colour2 = st.state === 'now' ? skin.ink : st.state === 'done' ? skin.dim : skin === cli ? C.faint : GHOST
       const weight = st.state === 'now' ? ' font-weight="700"' : ''
       if (numbersOnly) {
@@ -706,10 +709,11 @@ function draw(m: PaneModel, skin: Skin, at: number, W: number, setting: Setting)
   y += 14
   const inner = W - 2 * PAD - 40
   if (m.finished) {
-    body += t(PAD + 4, y + 12, '✓', skin.green, sz.text, 'font-weight="700"')
-    body += t(PAD + 22, y + 12, 'Finished', skin.green, sz.text, 'font-weight="700"')
+    const [mark, word, tone] = m.fell ? ['✗', 'Stopped', skin.red] : ['✓', 'Finished', skin.green]
+    body += t(PAD + 4, y + 12, mark, tone, sz.text, 'font-weight="700"')
+    body += t(PAD + 22, y + 12, word, tone, sz.text, 'font-weight="700"')
     y += 20
-    for (const line of wrap(m.summary || 'every step is done', chars(W - 2 * PAD - 22), 4)) {
+    for (const line of wrap(m.summary || (m.fell ? 'its last work failed' : 'every step is done'), chars(W - 2 * PAD - 22), 4)) {
       body += t(PAD + 22, y + 12, line, skin.ink, sz.text)
       y += 17
     }
@@ -828,7 +832,8 @@ export type EmptyModel = {
   busy: boolean
   /** `by`: how many of its steps each lane did (reviews apart). */
   last: { title: string; finished: boolean; summary: string; by: Partial<Record<Lane, number>>; steps: number; reviews: number; ago: string } | null
-  runs: { provider: 'codex' | 'gemini'; title: string; state: 'running' | 'done' | 'failed' | 'lost'; ago: string }[]
+  /** The last runs of anybody: with another AI in front, Claude is one of those who are asked. */
+  runs: { provider: Exclude<Lane, 'you'>; title: string; state: 'running' | 'done' | 'failed' | 'lost'; ago: string }[]
 }
 
 /** Seconds as a rough age: "just now", "12 min ago", "3h ago", "2d ago". */
@@ -845,11 +850,14 @@ export function lastFlow(events: readonly FlowEvent[], id: string | null, at: nu
   const mine = events.filter(e => e.flow === id)
   const start = mine.find(e => e.kind === 'flow' && e.title !== undefined)
   if (!start || !mine.length) return null
-  const end = mine.find(e => e.kind === 'flow' && e.state === 'done')
-  const list = [...fold(mine, Number.POSITIVE_INFINITY).values()].filter(s => s.kind !== 'steer').sort((a, b) => a.t0 - b.t0)
+  // one that was stopped may have gone on: its last ending counts
+  const end = mine.filter(e => e.kind === 'flow' && e.state === 'done').at(-1)
+  const steps = fold(mine, Number.POSITIVE_INFINITY)
+  const list = [...steps.values()].filter(s => s.kind !== 'steer')
   return {
     title: start.title ?? 'workflow',
-    finished: Boolean(end),
+    // over, but not finished, when its last work failed
+    finished: Boolean(end) && !fell(steps, end),
     summary: end?.summary ?? '',
     by: list.filter(s => s.kind !== 'gate').reduce<Partial<Record<Lane, number>>>((by, s) => ({ ...by, [s.lane]: (by[s.lane] ?? 0) + 1 }), {}),
     steps: list.filter(s => s.kind !== 'gate').length,
@@ -1008,7 +1016,7 @@ export function emptySvg(m: EmptyModel, look: Look, width: number = PANE_W, sett
     y += 12
   }
 
-  // the last Codex and Gemini runs
+  // the last runs
   if (m.runs.length) {
     body += skin.rule(PAD, y, W - PAD, 'shape-runs')
     y += 22

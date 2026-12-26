@@ -13,6 +13,8 @@ export type FlowEvent = {
   id?: string
   flow?: string
   size?: typeof SIZES[number]
+  /** The main AI, on a workflow's first event; Claude when it names none. */
+  lead?: 'claude' | 'codex' | 'gemini'
   lane?: Lane
   phase?: number
   kind?: typeof KINDS[number]
@@ -41,6 +43,8 @@ export type Step = Omit<FlowEvent, 't' | 'log'> & {
   after: string[]
   t0: number
   t1?: number
+  /** Where among the events it ended, and how: what the outcome of its workflow goes by. */
+  ended?: { at: number; failed: boolean }
   tState: number
   tProgress: number
   tMeter?: number
@@ -99,6 +103,7 @@ export function parseFlow(text: string): FlowEvent[] {
     if (oneOf(STATES, source.state)) event.state = source.state
     if (oneOf(ANSWERS, source.answer)) event.answer = source.answer
     if (oneOf(SIZES, source.size)) event.size = source.size
+    if (source.lead === 'codex' || source.lead === 'gemini' || source.lead === 'claude') event.lead = source.lead
     if (Array.isArray(source.after)) event.after = source.after.filter(isString)
 
     const { log, meter } = source
@@ -129,8 +134,22 @@ function patchStep(step: Partial<FlowEvent>, event: FlowEvent) {
 /** Every step as it stands at time t. Events are in chronological order. */
 export function fold(events: readonly FlowEvent[], t: number): Map<string, Step> {
   const steps = new Map<string, Step>()
-  for (const e of events) {
+  // the end of a workflow settles how it went: what ends after it, or is asked after it, changes nothing about that
+  const ended = new Map<Step, NonNullable<Step['ended']>>()
+  let over = false
+  const settle = () => {
+    for (const s of steps.values()) {
+      const how = ended.get(s)
+      if (how) s.ended = how
+      else delete s.ended
+    }
+  }
+  for (const [at, e] of events.entries()) {
     if (e.t > t) break
+    if (e.kind === 'flow' && e.state === 'done') {
+      settle()
+      over = true
+    }
     if (!e.id) continue
     let s = steps.get(e.id)
     if (!s) {
@@ -165,9 +184,13 @@ export function fold(events: readonly FlowEvent[], t: number): Map<string, Step>
     }
     if (e.state !== undefined && e.state !== was) {
       s.tState = e.t
-      if (e.state === 'done' || e.state === 'failed') s.t1 = e.t
+      if (e.state === 'done' || e.state === 'failed') {
+        s.t1 = e.t
+        ended.set(s, { at, failed: e.state === 'failed' })
+      } else ended.delete(s)
     }
   }
+  if (!over) settle()
   return steps
 }
 
@@ -304,6 +327,13 @@ export function ofFlow(events: readonly FlowEvent[], id: string | null): FlowEve
   if (id !== null) return events.filter(e => e.flow === id)
   return currentFlow(events) === null ? events.filter(e => !e.flow) : []
 }
+
+/** The work of a workflow that ended last, without what you were asked. What still runs has not ended. */
+export const lastWork = (steps: ReadonlyMap<string, Step>): Step | undefined => [...steps.values()].filter(one => one.ended && one.kind !== 'gate' && one.kind !== 'steer' && one.lane !== 'you').sort((a, b) => a.ended!.at - b.ended!.at).at(-1)
+/** A workflow that ended because its last work failed is over, but not finished; nor is one that you stopped, by what its `end` says,
+ *  however well the work went until then. (flow.cjs, lastFailed: the same rule for its record.) */
+export const fell = (steps: ReadonlyMap<string, Step>, end?: Pick<FlowEvent, 'summary'> | null): boolean =>
+  lastWork(steps)?.ended?.failed === true || /^stopped by you\b/i.test(end?.summary ?? '')
 
 export function paused(events: readonly FlowEvent[], t: number): boolean {
   let held = false

@@ -1,7 +1,7 @@
 import { describe as group, expect, test } from 'claude-code/testing'
 
 import { SIZES, STAGES, stagesFor } from './console'
-import { DEFAULT_WORKFLOW, describeSteps, normalizeWorkflow, parseWorkflow, stagesOf } from './workflow'
+import { DEFAULT_WORKFLOW, describeSteps, leadOf, LEADS, normalizeWorkflow, parseWorkflow, stagesOf, withLead } from './workflow'
 
 // The plugin runner cannot import JSON. flow.test.sh checks the shipped file.
 const shippedWorkflow = {
@@ -114,5 +114,37 @@ group('workflow settings', () => {
       '4 build | Build | Claude, Codex | codex builds every backend block, claude the UI',
       '5 review | Review | Gemini, Codex | 2 review rounds',
     ])
+  })
+})
+
+group('the main AI', () => {
+  // flow.test.sh holds flow.sh to the same lines
+  test('the default steps rearrange themselves around it', () => {
+    expect(describeSteps(withLead(DEFAULT_WORKFLOW, 'codex'), 'medium')).toBe([
+      '0 ask | Ask | You | -',
+      '1 plan | Plan | Codex | -',
+      '2 build | Build | Codex, Claude | codex builds, claude one bounded block',
+      '3 review | Review | Claude, Gemini | 1 review round',
+      '4 ship | Check & ship | Codex, You | -',
+    ].join('\n'))
+    expect(describeSteps(withLead(DEFAULT_WORKFLOW, 'gemini'), 'small')).toBe('0 ask | Ask | You | -\n1 build | Do | Claude | -\n2 ship | Check | Gemini, You | -')
+  })
+  test('any way round and back gives the same steps, and they survive being saved', () => {
+    for (const a of LEADS) for (const b of LEADS) {
+      const there = withLead(withLead(DEFAULT_WORKFLOW, a), b)
+      expect(there).toEqual(withLead(DEFAULT_WORKFLOW, b))
+      expect(leadOf(there)).toBe(b)
+      expect(withLead(there, 'claude')).toEqual(DEFAULT_WORKFLOW)
+      expect(normalizeWorkflow(JSON.parse(JSON.stringify(there)))).toEqual(there)
+    }
+  })
+  test('it plans, merges and checks; Gemini builds nothing', () => {
+    for (const lead of LEADS) for (const steps of Object.values(withLead(DEFAULT_WORKFLOW, lead).sizes)) for (const step of steps) {
+      if (['plan', 'merge', 'ship'].includes(step.kind)) expect(step.who).toContain(lead)
+      if (step.kind === 'build') expect(step.who).not.toContain('gemini')
+    }
+  })
+  test('an unknown one is Claude', () => {
+    expect(leadOf(normalizeWorkflow({ v: 1, lead: 'someone', sizes: {} }))).toBe('claude')
   })
 })

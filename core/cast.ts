@@ -4,7 +4,7 @@
 // comes out. Nothing here draws.
 
 import type { Job } from '../types'
-import type { Lane, Step } from './flow'
+import { fell, type FlowEvent, type Lane, type Step } from './flow'
 
 export type Girl = 'claude' | 'gpt' | 'gemini'
 /** Left to right, the order they always stand in. */
@@ -35,7 +35,8 @@ export type Cast = {
   cues: Cue[]
   floors: Floor[]
   /** The owner is needed: a question waits. */
-  asks: { flow: string; id: string; title: string; noAuto: boolean; until: number | null } | null
+  /** The review waiting; `who`: the main AI's girl, who brings it. */
+  asks: { who: Girl; flow: string; id: string; title: string; noAuto: boolean; until: number | null } | null
   paused: boolean
 }
 
@@ -49,12 +50,20 @@ export type Scene = {
   /** The workflow's own state: 'done' ends it. */
   over: boolean
   overAt?: number
+  /** What it said of itself as it ended: one that you stopped is nothing to celebrate. */
+  end?: Pick<FlowEvent, 'summary'>
   paused: boolean
   pausedAt?: number
   claude: ClaudeNow | null
   runs: readonly Job[]
   now: number
+  /** The workflow's main AI; absent: Claude. */
+  lead?: Lane
 }
+
+/** What the main one does when a review ran out, and when a job is lost. */
+const LEFT: Record<Girl, string> = { claude: 'nobody answered', gpt: 'goes on', gemini: 'nobody answered' }
+const LOST: Record<Girl, string> = { claude: 'a job is lost', gpt: 'out of energy', gemini: 'no signal' }
 
 /** Each act has a few of its kind, so an hour of building is not one picture. */
 const WORK: Record<Girl, Record<string, string[]>> = {
@@ -141,9 +150,27 @@ const join = (who: Iterable<Girl>): Maker => {
 }
 
 const NOTE: Record<Girl, string> = { claude: 'your note arrives', gpt: 'your note bends its path', gemini: 'your comment pops in' }
+/** What GPT charges herself with at the start of a job: the sun, the earth or the moon for Sol, Terra and Luna, all the stars for Astra. */
+const POWER: [RegExp, string][] = [[/\bsol\b/i, 'holds the sun'], [/\bterra\b/i, 'holds the earth'], [/\bluna\b/i, 'holds the moon'], [/\bastra\b/i, 'every star at once']]
 const HAND: Record<Girl, string> = { claude: 'a step is done', gpt: 'hands it back', gemini: 'hands it over' }
 
-export function castOf({ steps, flow, place, over, overAt, paused, pausedAt, claude, runs, now }: Scene): Cast {
+/** Every building has a mix of its own: which picture of hers each maker starts with, by the name of its workflow. The same in
+ *  the window, in the pane and on the desktop. Your own front with the blue door is the ground floor, so answers start past it. */
+export function mixOf(flow: string): (who: string) => number {
+  return who => {
+    if (!flow) return who === 'you' ? 1 : 0
+    let h = 2166136261
+    for (const c of `${who}/${flow}`) h = Math.imul(h ^ c.charCodeAt(0), 16777619)
+    h = (h ^ (h >>> 13)) >>> 0
+    return who === 'you' ? 1 + (h % 4) : h % 15
+  }
+}
+
+/** Which drawing a maker's floor number i has: five of her own in turn, three of two or three together. Your front with the
+ *  blue door is number 0 and only the ground floor; your answers go round the other four. */
+export const artNo = (who: string, i: number) => (who.includes('+') ? i % 3 : who === 'you' ? 1 + ((i - 1) % 4) : i % 5)
+
+export function castOf({ steps, flow, place, over, overAt, end, paused, pausedAt, claude, runs, now, lead }: Scene): Cast {
   const idle = (): Role => ({ act: null, line: '', detail: '', since: 0 })
   const roles: Record<Girl, Role> = { claude: idle(), gpt: idle(), gemini: idle() }
   const cues: Cue[] = []
@@ -152,23 +179,24 @@ export function castOf({ steps, flow, place, over, overAt, paused, pausedAt, cla
   let asks: Cast['asks'] = null
   const cue = (id: string, who: Girl, act: string, t: number) => cues.push({ id: `${id}:${act}`, who, act, t })
   const took = new Set<Girl>()
+  const head = girlOf(lead ?? 'claude') ?? 'claude'
 
   // ---- the owner's own floors: what was asked, and every review answered
   for (const step of steps.values()) {
     if (step.kind === 'gate') {
       if (step.state === 'waiting') {
-        if (!over) asks = { flow: flow || (place ?? ''), id: step.id, title: step.title ?? '', noAuto: Boolean(step.noAuto), until: step.until ?? null }
+        if (!over) asks = { who: head, flow: flow || (place ?? ''), id: step.id, title: step.title ?? '', noAuto: Boolean(step.noAuto), until: step.until ?? null }
       } else if (step.state && ended(step)) {
         const t = step.t1 ?? step.tState
-        if (step.answer === 'decline') cue(step.id, 'claude', 'you say no', t)
-        else if (step.auto) cue(step.id, 'claude', 'nobody answered', t)
+        if (step.answer === 'decline') cue(step.id, head, 'you say no', t)
+        else if (step.auto) cue(step.id, head, LEFT[head], t)
         else {
-          cue(step.id, 'claude', 'you say yes', t)
+          cue(step.id, head, 'you say yes', t)
           floors.push({ id: step.id, who: 'you', title: step.title ?? '', t })
         }
       }
     } else if (step.kind === 'steer') {
-      const to = girlOf(step.to ?? 'claude')
+      const to = step.to ? girlOf(step.to) : head
       if (to) cue(step.id, to, NOTE[to], step.t0)
     } else if (step.lane === 'you' && step.state === 'done') {
       floors.push({ id: step.id, who: 'you', title: step.title ?? '', t: step.t1 ?? step.t0 })
@@ -200,10 +228,13 @@ export function castOf({ steps, flow, place, over, overAt, paused, pausedAt, cla
   }
 
   // ---- work outside a workflow: a single run, or Claude busy in the chat
-  const staged = new Set([...steps.values()].map(step => step.run).filter(Boolean))
+  // (a question asked after the workflow finished is shown beside it, and she works on it all the same)
+  const staged = new Set([...steps.values()].filter(step => !over || ended(step)).map(step => step.run).filter(Boolean))
   for (const job of runs) {
+    const power = job.provider === 'codex' && job.state === 'running' ? POWER.find(([sign]) => sign.test(job.model)) : undefined
+    if (power) cue(job.id, 'gpt', power[1], now - job.seconds)
     if (staged.has(job.id)) continue
-    const girl: Girl = job.provider === 'codex' ? 'gpt' : 'gemini'
+    const girl: Girl = job.provider === 'codex' ? 'gpt' : job.provider
     const began = now - job.seconds - (job.endedAgo ?? 0)
     if (job.state === 'running') {
       on.add(girl)
@@ -213,7 +244,7 @@ export function castOf({ steps, flow, place, over, overAt, paused, pausedAt, cla
       // beside a workflow she is seen at work, but its building holds its own floors only
       if (job.state === 'done' && !steps.size && !flow) floors.push({ id: job.id, who: girl, title: job.title, t })
       else if (job.state === 'failed') cue(job.id, girl, 'it failed', t)
-      else cue(job.id, 'claude', 'a job is lost', t)
+      else cue(job.id, head, LOST[head], t)
     }
   }
   if (claude && claude.state !== 'idle' && !roles.claude.act && !on.has('claude')) {
@@ -227,13 +258,14 @@ export function castOf({ steps, flow, place, over, overAt, paused, pausedAt, cla
 
   // ---- the owner is needed, or has stopped everything
   if (asks) {
-    on.add('claude')
-    roles.claude = { act: 'waits for you', line: asks.title, detail: '', since: steps.get(asks.id)?.t0 ?? now }
+    on.add(head)
+    roles[head] = { act: 'waits for you', line: asks.title, detail: '', since: steps.get(asks.id)?.t0 ?? now }
   }
   if (paused) {
     for (const girl of on) roles[girl] = { ...roles[girl], act: 'paused', since: pausedAt ?? roles[girl].since }
   }
-  if (over) {
+  // what ended because its last work failed, or because you stopped it, is nothing to celebrate
+  if (over && !fell(steps, end)) {
     for (const girl of took) cue(`over-${overAt ?? 0}`, girl, 'all done', overAt ?? now)
   }
   floors.sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : 1))

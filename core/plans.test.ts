@@ -1,10 +1,19 @@
 import { describe, expect, test } from 'claude-code/testing'
-import { changedSteps, cleanName, freeName, holdsPlans, keepCurrent, parsePlans, parseShape, parseSuggestion, plansText, READY, sameWorkflow, shapePrompt } from './plans'
-import { DEFAULT_WORKFLOW, normalizeWorkflow, type Workflow } from './workflow'
+import { changedSteps, cleanName, freeName, holdsPlans, keepCurrent, parsePlans, parseShape, parseSuggestion, plansText, READY, ready, sameWorkflow, shapePrompt } from './plans'
+import { DEFAULT_WORKFLOW, leadOf, LEADS, normalizeWorkflow, type Workflow } from './workflow'
 
 const copy = (w: Workflow) => JSON.parse(JSON.stringify(w)) as Workflow
 
 describe('ready-made workflows', () => {
+  test('each main AI has its own, under names that hold for it', () => {
+    for (const lead of LEADS) for (const one of ready(lead)) {
+      expect([lead, one.name, leadOf(one.workflow)]).toEqual([lead, one.name, lead])
+      expect(normalizeWorkflow(one.workflow)).toEqual(one.workflow)
+    }
+    expect(ready('codex').map(one => one.name)).toContain('Codex alone')
+    expect(ready('codex').map(one => one.name)).toContain('Claude builds')
+    expect(ready('gemini').some(one => /alone/.test(one.name))).toBe(false)
+  })
   test('each keeps every step as written when it is saved', () => {
     for (const plan of READY) expect([plan.name, normalizeWorkflow(plan.workflow)]).toEqual([plan.name, plan.workflow])
   })
@@ -44,6 +53,9 @@ describe('the owner’s own', () => {
   test('names stay apart from the ready-made ones and each other', () => {
     expect(freeName('Mine', [{ name: 'mine', workflow: mine }])).toBe('Mine 2')
     expect(freeName('Everyday', [])).toBe('Everyday 2')
+    const long = 'Everything twice, and slowly' // 28 letters, as long as a name can be
+    const second = freeName(long, [{ name: long, workflow: mine }])
+    expect([second, cleanName(second)]).toEqual(['Everything twice, and slow 2', second])
   })
   test('the file survives a round trip and a broken file is just empty', () => {
     const plans = [{ name: 'Mine', workflow: normalizeWorkflow(mine) }]

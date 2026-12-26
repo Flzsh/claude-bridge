@@ -47,7 +47,7 @@ export function toJob(id: string, text: string, nowSeconds: number): Job | null 
   return {
     id,
     chat: typeof status.chat === 'string' ? status.chat : '',
-    provider: status.provider === 'gemini' ? 'gemini' : 'codex',
+    provider: status.provider === 'gemini' || status.provider === 'claude' ? status.provider : 'codex',
     origin: status.origin === 'app' ? 'app' : 'claude',
     model: status.model ?? '?',
     effort: status.effort ?? '',
@@ -86,14 +86,16 @@ export function modelName(model: string): string {
   if (version && family) return `${capital(family)} ${version}`
   const [, geminiVersion, tier] = /^gemini-(?:([\d.]+)-)?([a-z]\w*)$/.exec(model) ?? []
   if (tier) return `Gemini ${geminiVersion ? `${geminiVersion} ` : ''}${capital(tier)}`
-  if (model === 'gemini') return 'Gemini'
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/.exec(model)
+  if (claude) return `${capital(claude[1]!)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
+  if (model === 'gemini' || model === 'claude') return capital(model)
   if (/^[a-z]{2,20}$/.test(model)) return `Newest ${model === 'newest' ? 'model' : capital(model)}`
   return model
 }
 
-/** Who ran a job, as shown on the card: "Codex" or "Gemini". */
+/** Who ran a job, as shown on the card: "Claude", "Codex" or "Gemini". */
 export function providerName(provider: Provider): string {
-  return provider === 'gemini' ? 'Gemini' : 'Codex'
+  return capital(provider)
 }
 
 /** Left of a job's first row: "Sol 6.2 · high", and the Codex account it ran on ("· business"). */
@@ -143,18 +145,19 @@ export function ordered(list: Job[]): Job[] {
   return [...list.filter(job => job.state === 'running'), ...list.filter(job => job.state !== 'running')]
 }
 
-/** Reasoning efforts each tool accepts (`codex debug models`, `agy --help`). */
+/** Reasoning efforts each tool accepts (`codex debug models`, `agy --help`, `claude --help`). */
 export const EFFORTS = {
   codex: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
   gemini: ['low', 'medium', 'high', 'xhigh', 'max'],
+  claude: ['low', 'medium', 'high', 'xhigh', 'max'],
 } as const satisfies Record<Provider, readonly string[]>
 
 /** Effort picked on the card per provider; null means the script's default (env var, else built-in). */
 export type Efforts = Record<Provider, string | null>
 
-export const NO_EFFORTS: Efforts = { codex: null, gemini: null }
+export const NO_EFFORTS: Efforts = { codex: null, gemini: null, claude: null }
 
-/** Where the card saves the picked efforts; pyr.sh and agy.sh read it when a job starts. */
+/** Where the card saves the picked efforts; pyr.sh, agy.sh and claude.sh read it when a job starts. */
 export function settingsPath(pluginRoot: string): string {
   return `${pluginRoot.replace(/[\\/]+$/, '')}/settings.json`
 }
@@ -170,7 +173,7 @@ export function parseEfforts(text: string): Efforts {
   }
   const pick = (provider: Provider, value: unknown) =>
     typeof value === 'string' && (EFFORTS[provider] as readonly string[]).includes(value) ? value : null
-  return { codex: pick('codex', data.codexEffort), gemini: pick('gemini', data.geminiEffort) }
+  return { codex: pick('codex', data.codexEffort), gemini: pick('gemini', data.geminiEffort), claude: pick('claude', data.claudeEffort) }
 }
 
 /** settings.json as the scripts read it: one line, a field only when an effort is picked. */
@@ -178,5 +181,6 @@ export function effortsText(efforts: Efforts): string {
   const fields: Record<string, string> = {}
   if (efforts.codex) fields.codexEffort = efforts.codex
   if (efforts.gemini) fields.geminiEffort = efforts.gemini
+  if (efforts.claude) fields.claudeEffort = efforts.claude
   return `${JSON.stringify(fields)}\n`
 }

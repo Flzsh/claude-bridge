@@ -42,9 +42,9 @@ export type BashLookup = {
 /**
  * bash.ts: the bash that runs pyr.sh / agy.sh. On Windows, in order:
  * BRIDGE_BASH, CLAUDE_CODE_GIT_BASH_PATH, C:/Program Files/Git/bin/bash.exe,
- * C:/Program Files (x86)/Git/bin/bash.exe, then Git's own bash beside git.exe
- * on PATH (<git>/cmd/git.exe -> <git>/bin/bash.exe). Never C:/Windows/System32/bash.exe
- * (WSL). Elsewhere: BRIDGE_BASH, then bash on PATH. A candidate counts only if it exists.
+ * C:/Program Files (x86)/Git/bin/bash.exe, the same under %ProgramFiles% and %LOCALAPPDATA%/Programs,
+ * then Git's own bash near git.exe on PATH (<git>/cmd/git.exe -> <git>/bin/bash.exe). Never
+ * C:/Windows/System32/bash.exe (WSL). hooks/console-pane.tsx looks in the same places. Elsewhere: BRIDGE_BASH, then bash on PATH. A candidate counts only if it exists.
  */
 export type FindBash = (lookup: BashLookup) => { path: string } | { error: string }
 
@@ -153,7 +153,7 @@ export type ProjectView = {
 /** store.ts: reads <workdir>/.bridge/project.md and log.md (missing files are fine). */
 export type ReadProject = (workdir: string) => Promise<ProjectView>
 /** store.ts: creates .bridge/project.md (projectTemplate) with an exclusive create, and log.md if missing. */
-export type StartProject = (workdir: string, goal: string, date: string, size?: 'small' | 'medium' | 'large') => Promise<'created' | 'exists'>
+export type StartProject = (workdir: string, goal: string, date: string, size?: 'small' | 'medium' | 'large', lead?: 'claude' | 'codex' | 'gemini') => Promise<'created' | 'exists'>
 /** store.ts: sets ## Stage in project.md (withStage); throws if there is no project. */
 export type SetStage = (workdir: string, stageId: string) => Promise<void>
 /** store.ts: appends one entry (logEntry) to log.md with fs.appendFile; never rewrites it. */

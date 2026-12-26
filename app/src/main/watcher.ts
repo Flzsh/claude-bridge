@@ -4,7 +4,7 @@
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
 export type Full = { x: number; y: number; right: number; bottom: number } | null
@@ -17,11 +17,12 @@ function built(appDir: string): string | null {
     const name = `bridge-watch-${createHash('sha256').update(readFileSync(source)).digest('hex').slice(0, 12)}.exe`
     const file = join(bin, name)
     if (existsSync(file)) return file
-    const compiler = join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
-    if (!existsSync(compiler)) return null
+    // the second is on every Windows, on ARM too
+    const compiler = ['Framework64', 'Framework'].map(one => join(process.env.SystemRoot ?? 'C:\\Windows', 'Microsoft.NET', one, 'v4.0.30319', 'csc.exe')).find(one => existsSync(one))
+    if (!compiler) return null
     mkdirSync(bin, { recursive: true })
     // older versions of it go, unless one still runs
-    for (const old of readdirSync(bin)) if (/^bridge-watch-[0-9a-f]+\.exe$/.test(old)) try { rmSync(join(bin, old)) } catch { /* still running */ }
+    for (const old of readdirSync(bin)) if (/^bridge-watch-[0-9a-f]+\.exe$/.test(old)) try { unlinkSync(join(bin, old)) } catch { /* still running */ }
     const result = spawnSync(compiler, ['-nologo', '-optimize+', '-target:winexe', `-out:${file}`, source], { windowsHide: true, timeout: 30_000 })
     return result.status === 0 && existsSync(file) ? file : null
   } catch {
@@ -41,7 +42,14 @@ export class Watcher {
     if (this.child || this.closed) return
     const file = built(this.appDir)
     if (!file) return
-    const child = (this.child = spawn(file, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] }))
+    let child: ChildProcess
+    try {
+      child = this.child = spawn(file, [], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    } catch {
+      // Windows would not start it: Smart App Control and some antivirus programs refuse what they do not know, and
+      // this was built a moment ago. Node throws then (spawn UNKNOWN), and Bridge has to go on without it.
+      return
+    }
     let rest = ''
     child.stdin?.on('error', () => undefined)
     child.stdout?.on('data', part => {
@@ -60,7 +68,11 @@ export class Watcher {
       this.tell.full(null)
       if (!this.closed && this.tries++ < 3) setTimeout(() => this.start(), 3000)
     }
-    child.on('error', again)
+    child.on('error', () => {
+      // not started either: asked again, Windows would only say so again
+      this.tries = 3
+      again()
+    })
     child.on('exit', again)
     this.setKeys(this.keys)
   }

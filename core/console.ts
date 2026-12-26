@@ -9,7 +9,7 @@ export const NEW_CONSOLE: ConsoleState = {
   provider: 'codex',
   codexModel: DEFAULT_CODEX,
   mode: 'read-only',
-  sessions: { codex: null, gemini: null },
+  sessions: { codex: null, gemini: null, claude: null },
   entries: [],
   runningSince: null,
   sends: 0,
@@ -165,11 +165,19 @@ export function bashPath(path: string): string {
   return path.replace(/\\/g, '/')
 }
 
+/** What a bash is started with from another program: a word that Git Bash would take apart (C:/Users/O'Brien) goes inside one
+ * quoted line. The scripts have the same in skills/codex-bridge/words.mjs, which says more. */
+export function bashWords(words: string[]): string[] {
+  const quoted = (word: string) => `'${word.replace(/'/g, "'\\''")}'`
+  return words.some(word => /^[~@]|['*?[(){}\r\n]/.test(word) && !/[ \t"]/.test(word)) ? ['-c', `exec "$BASH" ${words.map(quoted).join(' ')}`] : words
+}
+
 /** The shared project folder in the working folder; all three agents read and add to it. */
 export const PROJECT_DIR = '.bridge'
 
 /** A new .bridge/project.md: the goal, who does what, its size, and room for decisions. */
-export function projectTemplate(goal: string, date: string, size: Size = 'large'): string {
+export function projectTemplate(goal: string, date: string, size: Size = 'large', lead: 'claude' | 'codex' | 'gemini' = 'claude'): string {
+  const all = 'understands the request, plans, checks every result, talks to the user'
   return [
     `# Project: ${goal.trim()}`,
     '',
@@ -181,9 +189,11 @@ export function projectTemplate(goal: string, date: string, size: Size = 'large'
     '',
     '## Who does what',
     '',
-    '- Claude (lead): understands the request, plans, writes the UI and design-sensitive code, checks every result, talks to the user.',
-    '- Codex: self-contained backend tasks with clear checks; reviews diffs (read-only, at most two rounds).',
-    '- Gemini: an independent second plan; reviews interaction and copy.',
+    ...(lead === 'claude'
+      ? ['- Claude (lead): understands the request, plans, writes the UI and design-sensitive code, checks every result, talks to the user.']
+      : [`- ${lead === 'codex' ? 'Codex' : 'Gemini'} (lead): ${all}.`, '- Claude: an independent second plan; the UI and design-sensitive code; reviews.']),
+    ...(lead === 'codex' ? [] : ['- Codex: self-contained backend tasks with clear checks; reviews diffs (read-only, at most two rounds).']),
+    ...(lead === 'gemini' ? [] : ['- Gemini: an independent second plan; reviews interaction and copy.']),
     '- You: decide after the plans are merged; say yes before anything is committed, pushed or published.',
     '',
     '## Size',

@@ -29,7 +29,7 @@ const base: SidebarState = {
 
 /** Answers the pane's stored state as `value`, and nothing for every other key. */
 const stored = (value: SidebarState) => (_: unknown, e: { key: string }) =>
-  e.key === 'sidebar' ? { value: { value: { shape: 'sidebar-2', value }, version: 1 } } : { value: { value: undefined, version: 0 } }
+  e.key === 'sidebar' ? { value: { value: { shape: 'sidebar-3', value }, version: 1 } } : { value: { value: undefined, version: 0 } }
 
 test('with no workflow the pane says how to start one, on every surface', async ($, on) => {
   on('state.get', stored({ ...base, svg: '', flow: null, live: false, gate: null, claude: { busy: false, detail: '' }, alt: 'Claude is ready. No workflow.' }))
@@ -57,6 +57,17 @@ test('with no workflow and a picture: the picture shows how it goes, the termina
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await terminal.find({ type: 'Text', text: /No workflow is running here/ }))?.text).toBe('No workflow is running here.')
   await terminal.unmount()
+})
+
+test('a workflow that stopped is not called finished, in the terminal either', async ($, on) => {
+  let state: SidebarState = { ...base, live: false, finished: true, fell: true }
+  on('state.get', (_: unknown, e: { key: string }) => stored(state)(_, e))
+  for (const [fell, words] of [[true, 'The workflow stopped before it was finished.'], [false, 'The workflow finished.']] as const) {
+    state = { ...state, fell }
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /^The workflow/ }))?.text).toBe(words)
+    await ui.unmount()
+  }
 })
 
 test('a review: the picture on surfaces that draw one, its words on the terminal, and the answers', async ($, on) => {
@@ -182,3 +193,28 @@ test('mid-workflow: steering is said in the chat; a note left from the app still
   expect((await ui.find({ type: 'Text', text: /^Claude now/ }))?.text).toBe('Claude now: editing main.ts')
   await ui.unmount()
 })
+
+// The sentences name the one that leads, and send a word to where that one hears it: this chat steers only its own Claude.
+for (const [who, name] of [['codex', 'Codex'], ['gemini', 'Gemini'], ['claude', 'Claude']] as const) {
+  test(`led by ${name}, not by this chat: the pane says so`, async ($, on) => {
+    let state: SidebarState = { ...base, lead: { who, here: false }, claude: { busy: false, detail: '' }, notes: { waiting: 2, readAt: null } }
+    on('state.get', (_: unknown, e: { key: string }) => stored(state)(_, e))
+    const texts = async (surface: 'desktop' | 'terminal') => {
+      const ui = await $.ui.mount({ ...PANE, surface })
+      const all = (await ui.findAll({ type: 'Text' })).map(one => one.text)
+      await ui.unmount()
+      return all
+    }
+    for (const surface of ['desktop', 'terminal'] as const) {
+      state = { ...state, paused: false, gate: null, notes: { waiting: 2, readAt: null } }
+      expect(await texts(surface)).toContain(`Running. To steer it, tell ${name} in the app.`)
+      expect(await texts(surface)).toContain(`◐ 2 notes wait for ${name}'s next step`)
+      state = { ...state, paused: true, notes: { waiting: 0, readAt: 1 } }
+      expect(await texts(surface)).toContain(`Paused: ${name} waits at its next step.`)
+      expect(await texts(surface)).toContain(`✓ ${name} read your note`)
+      state = { ...state, paused: false, gate: { id: 'g1', title: 'Review the plan', noAuto: false } }
+      expect((await texts(surface)).some(text => /change\w* in the app\./.test(text))).toBe(true)
+      expect((await texts(surface)).some(text => /in the chat/.test(text))).toBe(false)
+    }
+  })
+}

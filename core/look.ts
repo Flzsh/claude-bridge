@@ -11,7 +11,7 @@ export const CLAY = '#D97757'
 export const TINT = 'rgba(127, 127, 127, 0.10)'
 export const TINT_STRONG = 'rgba(127, 127, 127, 0.18)'
 
-export const PROVIDER_COLOR: Record<Provider, string> = { codex: CODEX_COLOR, gemini: GEMINI_COLOR }
+export const PROVIDER_COLOR: Record<Provider, string> = { codex: CODEX_COLOR, gemini: GEMINI_COLOR, claude: CLAY }
 
 /** The colour of whoever wrote a shared-log entry. */
 export function whoColor(who: string): string {

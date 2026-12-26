@@ -8,6 +8,7 @@ function fixture(): Threads {
   return Object.freeze({
     codex: Object.freeze({ session: 'codex-session', generation: 3, runningId: null }),
     gemini: Object.freeze({ session: 'gemini-session', generation: 7, runningId: 'gemini-run' }),
+    claude: Object.freeze({ session: null, generation: 0, runningId: null }),
   })
 }
 
@@ -16,6 +17,7 @@ test('newThreads initializes independent, idle threads', () => {
   assert.deepEqual(threads, {
     codex: { session: null, generation: 0, runningId: null },
     gemini: { session: null, generation: 0, runningId: null },
+    claude: { session: null, generation: 0, runningId: null },
   })
   assert.notEqual(threads.codex, threads.gemini)
   assert.notEqual(newThreads().codex, threads.codex)

@@ -22,6 +22,7 @@ const fs = require('fs'), path = require('path'), args = process.argv.slice(2), 
 if (args[0] === 'models') { process.stdout.write(fs.readFileSync(dir + '/agy.txt')); process.exit(0) }
 const who = path.basename(process.env.CODEX_HOME)
 fs.appendFileSync(dir + '/calls.txt', who + ' ' + args.slice(2).join(' ') + '\n')
+if (fs.existsSync(dir + '/hang')) { fs.appendFileSync(dir + '/hung.txt', process.pid + '\n'); setTimeout(() => {}, 30000); return }
 const file = args.includes('--bundled') ? 'bundled' : args.some(a => a.includes('chatgpt.com')) ? 'official' : who
 process.stdout.write(fs.readFileSync(dir + '/' + file + '.json'))
 JS
@@ -54,14 +55,15 @@ check "a real answer from before beats the shipped list" "MODEL=gpt-6.10-sol" "$
 rm -f "${temp:?}/plugin/status/models.json"
 check "with none, the shipped list is said to be one" $'MODEL=gpt-6-sol\nNOTE=the live list of account "main" did not answer, so this is the newest one Codex knew when it was installed' "$(models codex sol)"
 printf 'openai_base_url = "http://127.0.0.1:1/v1"\n' > "$temp/home/.codex/config.toml"; echo mine > "$temp/home/.codex/models_cache.json"
-check "sent through a program that is not running, Codex's normal address is asked" "MODEL=gpt-7-sol" "$(models codex sol --fresh)"
+check "sent through a program that is not running, Codex's normal address is asked, and the job is told" $'MODEL=gpt-7-sol\nPROXY=127.0.0.1:1' "$(models codex sol --fresh)"
+check "with an address of its own the job needs no such program" "" "$(CODEX_BRIDGE_BASE_URL=https://example.invalid/codex models codex sol | grep '^PROXY=')"
 check "Codex's own copy of the list stays as it was" mine "$(cat "$temp/home/.codex/models_cache.json")"
 node -e 'const s=require("net").createServer().listen(0,"127.0.0.1",()=>require("fs").writeFileSync(process.argv[1],String(s.address().port)));setTimeout(()=>process.exit(),20000)' "$(path "$temp/port")" & proxy=$!
 for _ in $(seq 100); do [ -s "$temp/port" ] && break; sleep .1; done
 printf 'openai_base_url = "http://127.0.0.1:%s/v1"\n' "$(cat "$temp/port")" > "$temp/home/.codex/config.toml"; : > "$temp/calls.txt"
-models codex sol --fresh >/dev/null
+check "one that is running is not called dead" "" "$(models codex sol --fresh | grep '^PROXY=')"
 check "one that is running is never gone around" 0 "$(grep -c chatgpt.com "$temp/calls.txt")"
-kill "$proxy" 2>/dev/null
+kill "$proxy" 2>/dev/null; rm -f "${temp:?}/home/.codex/config.toml"
 # a program of the same name in the folder this is started in is not Codex
 mkdir -p "$temp/trap" "$temp/bin"; for name in codex agy; do
   if command -v cygpath >/dev/null 2>&1; then printf '@echo ran> "%s"\r\n' "$(cygpath -w "$temp/trapped.txt")" > "$temp/trap/$name.cmd"; cp "$temp/$name.cmd" "$temp/bin/"
@@ -70,6 +72,12 @@ done
 rm -f "${temp:?}/plugin/status/models.json"; : > "$temp/calls.txt"
 (cd "$temp/trap" && unset CODEX_BIN AGY_BIN LOCALAPPDATA NoDefaultCurrentDirectoryInExePath && PATH="$temp/bin:$PATH" bash "$here/models.sh" list --fresh >/dev/null 2>&1)
 check "nothing that lies in the start folder runs" "no 1" "$([ -e "$temp/trapped.txt" ] && echo yes || echo no) $(grep -q . "$temp/calls.txt" && echo 1)"
+# one that never answers is given up, with all that it started
+: > "$temp/hang"; rm -f "${temp:?}/plugin/status/models.json"; begun=$SECONDS
+said="$(BRIDGE_ASK_WAIT=.1 models codex astra)"
+check "a Codex that never answers is not waited for" $'MODEL=gpt-6.3-astra\nNOTE=Codex account "main"\'s model list did not answer, so this may not be the newest soon' "$said$([ $((SECONDS - begun)) -lt 20 ] && echo ' soon')"
+check "and nothing of it goes on running" "2 0" "$(node -e 'const all=require("fs").readFileSync(process.argv[1],"utf8").trim().split("\n");console.log(all.length,all.filter(pid=>{try{process.kill(Number(pid),0);return true}catch{return false}}).length)' "$(path "$temp/hung.txt")")"
+rm -f "${temp:?}/hang"
 echo broken > "$temp/.codex.json"; rm -f "${temp:?}/plugin/status/models.json"
 check "no list at all: the last known names, and it says so" $'MODEL=gpt-6.3-astra\nNOTE=Codex account "main"\'s model list did not answer, so this may not be the newest' "$(models codex astra)"
 # pyr.sh on a computer without Node.js: the family's highest version comes straight from Codex's own list

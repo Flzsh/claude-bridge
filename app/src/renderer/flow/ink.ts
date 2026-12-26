@@ -8,6 +8,7 @@
 
 import { boxPath, CLAY_UI, DEEP, FILL, GHOST, HATCH, INK, j, linePath, NAME, seedFrom, type Fill } from '../../../../core/paint'
 import type { Lane } from '../../../../core/flow'
+import { calm } from '../house/motion'
 
 // The colours and the hand live in core/paint, shared with the Claude Code sidebar.
 export { boxPath, CLAY_UI, DEEP, FILL, GHOST, HATCH, INK, j, linePath, NAME, seedFrom, type Fill }
@@ -16,6 +17,22 @@ export const NS = 'http://www.w3.org/2000/svg'
 export const clamp = (v: number, a = 0, b = 1) => Math.max(a, Math.min(b, v))
 export const ease = (k: number) => 1 - Math.pow(1 - k, 3)
 export const easeInOut = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2)
+/** How many lines words take in so much room, `most` at the most; the first line may start further in. A card narrower than its
+ *  own margins has no room at all: that still comes to an end. */
+export function linesIn(text: string, room: number, most: number, start: number, wide: (text: string) => number): number {
+  const line = room > 1 ? room : 1, gap = wide(' ')
+  let lines = 1, x = start
+  for (const word of text.split(' ')) {
+    if (lines >= most) return most
+    const w = wide(word)
+    if (x > (lines === 1 ? start : 0) && x + w > line) { lines++; x = 0 }
+    x += w
+    // a word longer than a line is broken where it ends
+    while (x > line && lines < most) { lines++; x -= line }
+    x += gap
+  }
+  return Math.min(most, lines)
+}
 /** Text written in from the left: k from 0 (none) to 1 (all). */
 export function wipe(el: HTMLElement | SVGElement, k: number) {
   el.style.clipPath = k >= 1 ? '' : `inset(-6px ${((1 - k) * 100).toFixed(1)}% -6px -4px)`
@@ -29,7 +46,9 @@ export const elapsed = (s: number) => {
   return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`
 }
 export const esc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
-export const cap = (s: string | undefined | null) => (s ? s[0]!.toUpperCase() + s.slice(1) : '')
+/** Written small on purpose: a command, a file, a name like iPhone. */
+const SMALL = /^(?:(?:npm|npx|pnpm|yarn|node|git|gh|tsc|pip|python|cargo)(?![\w-])|\S*[a-z][A-Z._/\\]\w)/
+export const cap = (s: string | undefined | null) => (s ? (SMALL.test(s) ? s : s[0]!.toUpperCase() + s.slice(1)) : '')
 
 /** Positions an absolutely placed element (the CSP allows .style, not style attributes). */
 export function place(el: HTMLElement | SVGElement, css: Partial<Record<'left' | 'top' | 'width' | 'height' | 'right' | 'bottom', number>>) {
@@ -118,7 +137,7 @@ export function setFrame(f: Frame, since: number, hatchLive = 0) {
   f.shadow.setAttribute('opacity', k2.toFixed(3))
   f.hatch.forEach((p, i) => {
     let k: number
-    if (hatchLive) {
+    if (hatchLive && !calm()) {
       // working: the three strokes are drawn over and over, like shading in progress
       const phase = (hatchLive * 1.1 + i * 0.22) % 1.3
       k = phase > 1.05 ? 0 : clamp(phase / 0.35)
@@ -129,8 +148,9 @@ export function setFrame(f: Frame, since: number, hatchLive = 0) {
 }
 
 /** The working look: an ink line running round the frame, and a highlighter stroke passing over it. */
-export function setWorking(f: Frame, k: number, t: number) {
+export function setWorking(f: Frame, k: number, at: number) {
   if (!f.run || !f.band) return
+  const t = calm() ? 0 : at // held still, the dashes round the frame say it alone
   f.run.setAttribute('opacity', (k * 0.95).toFixed(3))
   f.run.setAttribute('stroke-dashoffset', (-(t * 0.09) % 1).toFixed(4))
   const x = ((t * 190) % (f.w + 150)) - 75
@@ -153,13 +173,16 @@ export function faceSvg(who: Lane | 'mark', size = 24): string {
 
 /** Working: an ink loop being drawn round and round. */
 export const loopSvg = (lane: Lane, t: number) =>
-  `<circle cx="11" cy="11" r="7.2" fill="none" stroke="${FILL[lane]}" stroke-width="3"/><circle cx="11" cy="11" r="7.2" pathLength="1" fill="none" stroke="${INK}" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="0.3 0.7" stroke-dashoffset="${(-((t * 0.85) % 1)).toFixed(3)}" transform="rotate(-90 11 11)"/>`
+  `<circle cx="11" cy="11" r="7.2" fill="none" stroke="${FILL[lane]}" stroke-width="3"/><circle cx="11" cy="11" r="7.2" pathLength="1" fill="none" stroke="${INK}" stroke-width="1.7" stroke-linecap="round" stroke-dasharray="0.3 0.7" stroke-dashoffset="${(-(((calm() ? 0 : t) * 0.85) % 1)).toFixed(3)}" transform="rotate(-90 11 11)"/>`
 
 seedFrom('tick')
 const TICK_RING = boxPath(2, 2, 18, 18, 9, 0.5)
 /** Done: a ring and a tick, drawn in as k goes 0 to 1. */
 export const tickSvg = (k = 1) =>
   `<path d="${TICK_RING}" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="${(1 - k).toFixed(3)}" fill="none" stroke="${INK}" stroke-width="1.3"/><path d="M6.4 11.4 9.6 14.6 15.8 7.4" pathLength="1" stroke-dasharray="1 1" stroke-dashoffset="${(1 - ease(clamp((k - 0.4) / 0.6))).toFixed(3)}" fill="none" stroke="${INK}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>`
+/** A review that was sent back, and one that was put off. */
+export const backSvg = () => `<path d="M16.4 16.2C16.9 10.6 12.6 7.900 6.2 8.500M9.800 4.700C8.300 6.100 7.200 7.300 6 8.500 7.400 9.700 8.600 10.800 10.200 12" fill="none" stroke="${INK}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>`
+export const restSvg = () => `<path d="M6 11.300C9 10.500 13 11.500 16.200 10.800" fill="none" stroke="${INK}" stroke-width="1.8" stroke-linecap="round"/>`
 export const failSvg = () => `<path d="M6 6 16 16M16 6 6 16" stroke="${CLAY_UI}" stroke-width="1.8" stroke-linecap="round"/>`
 
 seedFrom('clock')
@@ -182,7 +205,7 @@ export function meterSvg(key: string, lane: Lane, meter: [number, number | null,
   let fx = 2, fw: number
   if (of && n !== null) fw = (width - 6) * clamp(n / of)
   else {
-    const ping = (t * 0.7) % 2, pos = ping < 1 ? ping : 2 - ping
+    const ping = calm() ? 0.5 : (t * 0.7) % 2, pos = ping < 1 ? ping : 2 - ping
     fw = Math.min(34, width / 3)
     fx = 2 + easeInOut(pos) * (width - 6 - fw)
   }

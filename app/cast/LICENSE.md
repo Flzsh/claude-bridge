@@ -27,7 +27,7 @@ CrossPet licenses what is its own to license; the rights in the community's desi
 
 The files stay as they are. While Bridge runs, its own code cuts each picture into parts, redraws some of them (arms, eyes and mouths among them) and moves them. That code is MIT; the characters it shows on the screen stay under this license. No other picture, animation or code of CrossPet's is used.
 
-Pictures and videos that show the characters are adaptations and carry the same license. In this repository they are `docs/images/bridge-building.jpg` and `docs/images/pets-building.webp`. If you share one, credit CrossPet and ZipZipPipe, make no commercial use of it, and keep it under CC BY-NC-SA 4.0.
+Pictures and videos that show the characters are adaptations and carry the same license. In this repository they are `docs/images/bridge-building.jpg`, `docs/images/pets-building.webp`, `docs/images/cards-menus.jpg`, `docs/images/pane.webp` and the pictures of the three in `hooks/assets/` (`claude-*`, `gpt-*`, `gemini-*`). If you share one, credit CrossPet and ZipZipPipe, make no commercial use of it, and keep it under CC BY-NC-SA 4.0.
 
 ## Not official
 

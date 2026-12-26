@@ -58,6 +58,14 @@ group('the sidebar view', () => {
     const done = sidebarView([...flow, { t: 60, kind: 'flow', flow: 'f1', state: 'done' }], { ...head, state: 'done' }, false, 61)!
     expect(done.finished).toBe(true)
     expect(done.phases.every(p => p.state === 'done')).toBe(true)
+    expect(sidebarAlt(done)).toContain('finished')
+  })
+
+  test('a flow that stopped shows the step it stopped at, and those that never came', () => {
+    const stopped = sidebarView([...flow, { t: 50, id: 'buildx', state: 'failed' }, { t: 60, kind: 'flow', flow: 'f1', state: 'done' }], { ...head, state: 'done' }, false, 61)!
+    expect([stopped.finished, stopped.fell]).toEqual([true, true])
+    expect(stopped.phases.map(p => p.state)).toEqual(['done', 'done', 'done', 'done', 'now', 'next', 'next'])
+    expect(sidebarAlt(stopped)).toContain('step 5 of 7, Build. stopped')
   })
 
   test('a flow left alone for half an hour is not shown, unless something still runs', () => {
